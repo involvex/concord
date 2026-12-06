@@ -1,11 +1,8 @@
-use ratatui::{layout::Rect, style::Color, text::Line};
-use ratatui_image::protocol::{Protocol, StatefulProtocol};
+use ratatui::{layout::Rect, text::Line};
+use ratatui_image::protocol::Protocol;
 
-use super::super::state::FocusPane;
+use super::super::state::{UserProfileSettingsField, UserProfileSettingsTab};
 
-pub(super) const ACCENT: Color = Color::Cyan;
-pub(super) const DIM: Color = Color::DarkGray;
-pub(super) const SCROLLBAR_THUMB: Color = Color::Rgb(170, 170, 170);
 pub(super) const MIN_MESSAGE_INPUT_HEIGHT: u16 = 3;
 pub(super) const IMAGE_PREVIEW_HEIGHT: u16 = 10;
 pub(super) const IMAGE_PREVIEW_WIDTH: u16 = 72;
@@ -15,18 +12,19 @@ pub(super) const MESSAGE_AVATAR_OFFSET: u16 =
     MESSAGE_SELECTION_PREFIX_WIDTH + MESSAGE_AVATAR_PLACEHOLDER.len() as u16 + 2;
 pub(super) const EMBED_PREVIEW_GUTTER_PREFIX: &str = "  ▎ ";
 pub(super) const MAX_REACTION_USERS_VISIBLE_LINES: usize = 14;
-pub(super) const SELECTED_FORUM_POST_BORDER: Color = Color::Green;
-pub(super) const SELECTED_MESSAGE_BORDER: Color = Color::Green;
 
 pub struct ImagePreview<'a> {
     pub viewer: bool,
+    pub thread_card: bool,
     pub message_index: usize,
+    pub body_line_index: Option<usize>,
     pub preview_x_offset_columns: u16,
     pub preview_y_offset_rows: usize,
     pub preview_width: u16,
     pub preview_height: u16,
-    pub preview_overflow_count: usize,
+    pub visible_preview_height: u16,
     pub accent_color: Option<u32>,
+    pub scaled: bool,
     pub state: ImagePreviewState<'a>,
 }
 
@@ -39,16 +37,19 @@ pub struct AvatarImage<'a> {
 pub struct EmojiImage<'a> {
     pub url: String,
     pub protocol: &'a Protocol,
+    pub standalone_protocol: Option<&'a Protocol>,
 }
 
 #[derive(Clone, Copy)]
 pub struct ImagePreviewLayout {
     pub list_height: usize,
+    pub list_width: u16,
     pub content_width: usize,
     pub preview_width: u16,
     pub max_preview_height: u16,
     pub viewer_preview_width: u16,
     pub viewer_max_preview_height: u16,
+    pub font_size: Option<(u16, u16)>,
 }
 
 #[derive(Clone, Copy)]
@@ -63,7 +64,7 @@ pub(super) struct MessageViewportLayout {
 pub enum ImagePreviewState<'a> {
     Loading { filename: String },
     Failed { filename: String, message: String },
-    Ready { protocol: &'a mut StatefulProtocol },
+    Ready { protocol: &'a Protocol },
 }
 
 #[derive(Clone, Copy)]
@@ -90,21 +91,42 @@ pub(super) struct MessageAreas {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum MouseTarget {
-    Pane(FocusPane),
-    PaneRow { pane: FocusPane, row: usize },
-    Composer,
-    ActionRow { menu: ActionMenuTarget, row: usize },
-    ChannelSwitcherRow { row: usize },
-    ModalBackdrop,
+pub(crate) enum UserProfileControl {
+    Tab(UserProfileSettingsTab),
+    Field(UserProfileSettingsField),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ActionMenuTarget {
-    Message,
+pub(super) struct UserProfileControlRegion {
+    pub(super) control: UserProfileControl,
+    pub(super) row_start: usize,
+    pub(super) row_end: usize,
+    pub(super) column_start: usize,
+    pub(super) column_end: usize,
+}
+
+impl UserProfileControlRegion {
+    pub(super) fn rows(control: UserProfileControl, start: usize, end: usize) -> Self {
+        Self {
+            control,
+            row_start: start,
+            row_end: end,
+            column_start: 0,
+            column_end: usize::MAX,
+        }
+    }
+
+    pub(super) fn contains(self, row: usize, column: usize) -> bool {
+        (self.row_start..self.row_end).contains(&row)
+            && (self.column_start..self.column_end).contains(&column)
+    }
 }
 
 pub(super) struct UserProfilePopupText {
     pub(super) lines: Vec<Line<'static>>,
     pub(super) emoji_overlays: Vec<(usize, String)>,
+    pub(super) cursor: Option<(usize, usize)>,
+    pub(super) reveal_rows: Option<std::ops::Range<usize>>,
+    pub(super) picker_rows: Option<std::ops::Range<usize>>,
+    pub(super) controls: Vec<UserProfileControlRegion>,
 }

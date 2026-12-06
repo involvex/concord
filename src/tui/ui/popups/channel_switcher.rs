@@ -7,35 +7,41 @@ pub(in crate::tui::ui) fn render_channel_switcher_popup(
     area: Rect,
     state: &DashboardState,
 ) {
-    if !state.is_channel_switcher_open() {
+    let Some(view) = state.channel_switcher_view() else {
         return;
-    }
+    };
 
-    let query = state.channel_switcher_query().unwrap_or_default();
-    let query_cursor = state
-        .channel_switcher_query_cursor_byte_index()
-        .unwrap_or(query.len());
-    let items = state.channel_switcher_items();
-    let selected = state.selected_channel_switcher_index().unwrap_or(0);
     let popup = channel_switcher_popup_area(area);
     let max_result_lines = usize::from(popup.height.saturating_sub(4)).max(1);
-    frame.render_widget(Clear, popup);
+    let inner = render_modal_frame(frame, popup, "Channel Switcher");
+    let content = Rect {
+        width: inner.width.saturating_sub(1).max(1),
+        ..inner
+    };
     frame.render_widget(
         Paragraph::new(channel_switcher_lines(
-            &items,
-            selected,
-            query,
-            query_cursor,
+            view,
             max_result_lines,
-            popup.width.saturating_sub(2) as usize,
-        ))
-        .block(panel_block("Channel Switcher", true))
-        .wrap(Wrap { trim: false }),
-        popup,
+            usize::from(content.width),
+        )),
+        content,
     );
-    if let Some(position) = channel_switcher_cursor_position(area, state) {
-        frame.set_cursor_position(position);
-    }
+    render_vertical_scrollbar(
+        frame,
+        Rect {
+            y: inner.y.saturating_add(2),
+            height: max_result_lines.min(u16::MAX as usize) as u16,
+            ..inner
+        },
+        view.scroll,
+        channel_switcher_visible_result_rows(view.items, view.scroll, max_result_lines)
+            .iter()
+            .filter(|row| matches!(row, ChannelSwitcherResultRow::Item(_)))
+            .count()
+            .max(1),
+        view.items.len(),
+    );
+    frame.set_cursor_position(channel_switcher_cursor_position_for_view(area, view));
 }
 
 pub(in crate::tui::ui) fn channel_switcher_popup_area(area: Rect) -> Rect {
@@ -43,86 +49,86 @@ pub(in crate::tui::ui) fn channel_switcher_popup_area(area: Rect) -> Rect {
     centered_rect(area, CHANNEL_SWITCHER_POPUP_WIDTH, height)
 }
 
-pub(in crate::tui::ui) fn channel_switcher_item_index_at(
+pub(in crate::tui::ui) fn channel_switcher_list_layout(
     area: Rect,
     state: &DashboardState,
-    column: u16,
-    row: u16,
-) -> Option<usize> {
-    if !state.is_channel_switcher_open() {
-        return None;
-    }
+    snapshot: SelectablePopupSnapshot,
+) -> SelectablePopupLayout {
     let popup = channel_switcher_popup_area(area);
     let inner = panel_block("", false).inner(popup);
-    if column < inner.x
-        || column >= inner.x.saturating_add(inner.width)
-        || row < inner.y
-        || row >= inner.y.saturating_add(inner.height)
-    {
-        return None;
-    }
-    let line = row.saturating_sub(inner.y) as usize;
-    let result_line = line.checked_sub(2)?;
-    let items = state.channel_switcher_items();
-    let selected = state.selected_channel_switcher_index().unwrap_or(0);
-    let max_result_lines = usize::from(popup.height.saturating_sub(4)).max(1);
-    channel_switcher_visible_result_rows(&items, selected, max_result_lines)
-        .get(result_line)
-        .and_then(|row| match row {
-            ChannelSwitcherResultRow::Item(index) => Some(*index),
-            ChannelSwitcherResultRow::Group(_) => None,
-        })
+    let list = Rect {
+        y: inner.y.saturating_add(2),
+        width: inner.width.saturating_sub(1).max(1),
+        height: inner.height.saturating_sub(2),
+        ..inner
+    };
+    let view = state
+        .channel_switcher_view()
+        .expect("channel switcher layout requires view");
+    SelectablePopupLayout::new(snapshot.target, popup, list, snapshot, |start, max_rows| {
+        channel_switcher_visible_result_rows(view.items, start, max_rows)
+            .into_iter()
+            .map(|row| match row {
+                ChannelSwitcherResultRow::Item(index) => Some(index),
+                ChannelSwitcherResultRow::Group(_) => None,
+            })
+            .collect()
+    })
 }
 
+#[cfg(test)]
 pub(in crate::tui::ui) fn channel_switcher_cursor_position(
     area: Rect,
     state: &DashboardState,
 ) -> Option<Position> {
-    if !state.is_channel_switcher_open() {
-        return None;
-    }
-    let query = state.channel_switcher_query().unwrap_or_default();
-    let cursor = state
-        .channel_switcher_query_cursor_byte_index()?
-        .min(query.len());
+    let view = state.channel_switcher_view()?;
+    Some(channel_switcher_cursor_position_for_view(area, view))
+}
+
+fn channel_switcher_cursor_position_for_view(
+    area: Rect,
+    view: ChannelSwitcherView<'_>,
+) -> Position {
+    let cursor = view.query_cursor.min(view.query.len());
     let popup = channel_switcher_popup_area(area);
-    let inner_width = usize::from(popup.width.saturating_sub(2)).max(1);
-    let (_, cursor_offset) = visible_channel_switcher_query(query, cursor, inner_width);
-    Some(Position::new(
+    let inner_width = usize::from(popup.width.saturating_sub(3)).max(1);
+    let (_, cursor_offset) = visible_channel_switcher_query(view.query, cursor, inner_width);
+    Position::new(
         popup
             .x
             .saturating_add(1)
             .saturating_add(cursor_offset as u16),
         popup.y.saturating_add(1),
-    ))
+    )
 }
 
 pub(in crate::tui::ui) fn channel_switcher_lines(
-    items: &[ChannelSwitcherItem],
-    selected: usize,
-    query: &str,
-    query_cursor: usize,
+    view: ChannelSwitcherView<'_>,
     max_result_lines: usize,
     width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = vec![
-        channel_switcher_search_line(query, query_cursor, width),
+        channel_switcher_search_line(view.query, view.query_cursor, width),
         Line::from(Span::styled(
             "─".repeat(width.max(1)),
-            Style::default().fg(DIM),
+            theme::current().style(theme::HighlightGroup::Decoration),
         )),
     ];
 
-    if items.is_empty() {
+    if view.items.is_empty() {
         lines.push(Line::from(Span::styled(
-            "No channels found",
-            Style::default().fg(DIM),
+            match view.mode {
+                ChannelSwitcherMode::Channels => "No channels found",
+                ChannelSwitcherMode::Guilds => "No servers found",
+            },
+            theme::current().style(theme::HighlightGroup::Placeholder),
         )));
     } else {
         lines.extend(channel_switcher_result_lines(
-            items,
-            selected,
+            view.items,
+            view.selected,
             max_result_lines,
+            view.scroll,
         ));
     }
 
@@ -131,18 +137,27 @@ pub(in crate::tui::ui) fn channel_switcher_lines(
 
 fn channel_switcher_search_line(query: &str, query_cursor: usize, width: usize) -> Line<'static> {
     let shown_query = if query.is_empty() {
-        Span::styled("search channels", Style::default().fg(DIM))
+        Span::styled(
+            "where would you like to go?",
+            theme::current().style(theme::HighlightGroup::Placeholder),
+        )
     } else {
-        Span::raw(visible_channel_switcher_query(query, query_cursor, width).0)
+        Span::styled(
+            visible_channel_switcher_query(query, query_cursor, width).0,
+            theme::current().style(theme::HighlightGroup::ActiveField),
+        )
     };
     Line::from(vec![
-        Span::styled("🔎 ", Style::default().fg(ACCENT)),
+        Span::styled(
+            format!("{} ", Icon::Search.glyph()),
+            theme::current().style(theme::HighlightGroup::ActiveField),
+        ),
         shown_query,
     ])
 }
 
 fn visible_channel_switcher_query(query: &str, cursor: usize, width: usize) -> (String, usize) {
-    let prefix_width = "🔎 ".width();
+    let prefix_width = Icon::Search.glyph().width() + 1;
     let available = width.saturating_sub(prefix_width).max(1);
     let cursor = clamp_query_cursor(query, cursor);
     let mut start = 0usize;
@@ -186,9 +201,10 @@ fn channel_switcher_result_lines(
     items: &[ChannelSwitcherItem],
     selected: usize,
     max_result_lines: usize,
+    scroll: usize,
 ) -> Vec<Line<'static>> {
     let selected = selected.min(items.len().saturating_sub(1));
-    let rows = channel_switcher_visible_result_rows(items, selected, max_result_lines);
+    let rows = channel_switcher_visible_result_rows(items, scroll, max_result_lines);
     rows.into_iter()
         .map(|row| match row {
             ChannelSwitcherResultRow::Item(index) => {
@@ -196,7 +212,7 @@ fn channel_switcher_result_lines(
             }
             ChannelSwitcherResultRow::Group(label) => Line::from(Span::styled(
                 label,
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                theme::current().style(theme::HighlightGroup::Heading),
             )),
         })
         .collect()
@@ -209,18 +225,20 @@ enum ChannelSwitcherResultRow {
 
 fn channel_switcher_visible_result_rows(
     items: &[ChannelSwitcherItem],
-    selected: usize,
+    scroll: usize,
     max_result_lines: usize,
 ) -> Vec<ChannelSwitcherResultRow> {
-    let selected = selected.min(items.len().saturating_sub(1));
-    let start = channel_switcher_visible_start(items, selected, max_result_lines);
+    // Group headers are interleaved as the window is walked and share the row
+    // budget, so the trailing `truncate` keeps the popup height.
+    let start = scroll.min(items.len().saturating_sub(1));
     let end = items.len().min(start.saturating_add(max_result_lines));
     let mut rows = Vec::new();
     let mut last_group: Option<&str> = None;
     for (index, item) in items.iter().enumerate().skip(start).take(end - start) {
-        if last_group != Some(item.group_label.as_str()) {
-            rows.push(ChannelSwitcherResultRow::Group(item.group_label.clone()));
-            last_group = Some(item.group_label.as_str());
+        let display = item.display();
+        if last_group != Some(display.group_label.as_str()) {
+            rows.push(ChannelSwitcherResultRow::Group(display.group_label.clone()));
+            last_group = Some(display.group_label.as_str());
         }
         rows.push(ChannelSwitcherResultRow::Item(index));
     }
@@ -228,64 +246,39 @@ fn channel_switcher_visible_result_rows(
     rows
 }
 
-fn channel_switcher_visible_start(
-    items: &[ChannelSwitcherItem],
-    selected: usize,
-    max_result_lines: usize,
-) -> usize {
-    if items.is_empty() || max_result_lines == 0 {
-        return 0;
-    }
-    selected.saturating_sub(max_result_lines / 2)
-}
-
 fn channel_switcher_item_line(item: &ChannelSwitcherItem, selected: bool) -> Line<'static> {
+    let display = item.display();
     let style = if selected {
         highlight_style()
     } else {
         Style::default()
     };
-    let badge = channel_switcher_unread_badge(item);
-    let (_, name_style) = channel_unread_decoration(item.unread, style, false);
-    let marker = if selected { "› " } else { "  " };
-    let indent = "  ".repeat(item.depth.saturating_add(1));
-    let parent = item
+    let badge = channel_switcher_unread_badge(display.badge_state)
+        .map(|badge| selected_text_span(selected, badge));
+    let (_, name_style) = channel_unread_decoration(display.unread, style, false);
+    let name_style = selected_text_style(selected, name_style);
+    let indent = "  ".repeat(display.depth.saturating_add(1));
+    let parent = display
         .parent_label
         .as_ref()
         .map(|label| format!("{label} / "))
         .unwrap_or_default();
     let mut spans = vec![
-        Span::styled(marker, Style::default().fg(ACCENT)),
+        selection_marker(selected),
         Span::raw(indent),
-        Span::styled(parent, Style::default().fg(DIM)),
+        Span::styled(
+            parent,
+            theme::current().style(theme::HighlightGroup::SearchContext),
+        ),
     ];
     if let Some(badge) = badge {
         spans.push(badge);
     }
-    spans.push(Span::styled(item.channel_label.clone(), name_style));
-    Line::from(spans)
+    spans.push(Span::styled(display.label.clone(), name_style));
+    selected_row_line(Line::from(spans), selected)
 }
 
-fn channel_switcher_unread_badge(item: &ChannelSwitcherItem) -> Option<Span<'static>> {
-    let (badge, _) = channel_unread_decoration(item.unread, Style::default(), false);
-    if item.guild_id.is_none() && item.unread != ChannelUnreadState::Seen {
-        if item.unread_message_count > 0 {
-            let count = u32::try_from(item.unread_message_count).unwrap_or(u32::MAX);
-            return channel_unread_decoration(
-                ChannelUnreadState::Notified(count),
-                Style::default(),
-                false,
-            )
-            .0;
-        }
-        if item.unread == ChannelUnreadState::Unread {
-            return channel_unread_decoration(
-                ChannelUnreadState::Notified(1),
-                Style::default(),
-                false,
-            )
-            .0;
-        }
-    }
+fn channel_switcher_unread_badge(unread: ChannelUnreadState) -> Option<Span<'static>> {
+    let (badge, _) = channel_unread_decoration(unread, Style::default(), false);
     badge
 }

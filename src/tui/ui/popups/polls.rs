@@ -5,6 +5,10 @@ pub(in crate::tui::ui) fn render_poll_vote_picker(
     area: Rect,
     state: &DashboardState,
 ) {
+    if !state.is_active_modal_popup(ActiveModalPopupKind::PollVotePicker) {
+        return;
+    }
+
     let Some(answers) = state.poll_vote_picker_items() else {
         return;
     };
@@ -13,14 +17,20 @@ pub(in crate::tui::ui) fn render_poll_vote_picker(
     }
 
     let selected = state.selected_poll_vote_picker_index().unwrap_or(0);
-    let popup = centered_rect(area, 58, (answers.len() as u16).saturating_add(2));
-    frame.render_widget(Clear, popup);
-    frame.render_widget(
-        Paragraph::new(poll_vote_picker_lines(answers, selected))
-            .block(panel_block("Choose poll votes", true))
-            .wrap(Wrap { trim: false }),
+    let popup = poll_vote_picker_popup_area(area, answers.len());
+    render_selectable_popup_list(
+        frame,
         popup,
+        "Choose poll votes",
+        poll_vote_picker_lines(answers, selected),
+        state
+            .popup_list_scroll(SelectablePopupTarget::PollVotes)
+            .expect("poll votes have selection state"),
     );
+}
+
+pub(in crate::tui::ui) fn poll_vote_picker_popup_area(area: Rect, answer_count: usize) -> Rect {
+    centered_rect(area, 58, (answer_count as u16).saturating_add(2))
 }
 
 pub(in crate::tui::ui) fn poll_vote_picker_lines(
@@ -31,20 +41,28 @@ pub(in crate::tui::ui) fn poll_vote_picker_lines(
         .iter()
         .enumerate()
         .map(|(index, answer)| {
-            let marker = if index == selected { "› " } else { "  " };
-            let shortcut = shortcut_prefix(indexed_shortcut(index));
-            let checkbox = if answer.selected { "[x]" } else { "[ ]" };
-            let mut style = Style::default();
-            if index == selected {
-                style = style
-                    .bg(Color::Rgb(40, 45, 90))
-                    .add_modifier(Modifier::BOLD);
-            }
-            Line::from(vec![
-                Span::styled(marker, Style::default().fg(ACCENT)),
-                Span::styled(shortcut, Style::default().fg(DIM)),
-                Span::styled(format!("{checkbox} {}", answer.label), style),
-            ])
+            let selected = index == selected;
+            let shortcut = shortcut_prefix(crate::tui::keybindings::KeyBindings::indexed_shortcut(
+                index,
+            ));
+            let checkbox = if answer.selected {
+                Icon::Checked.glyph()
+            } else {
+                Icon::Unchecked.glyph()
+            };
+            let style = if answer.selected {
+                theme::current().style(theme::HighlightGroup::Selection)
+            } else {
+                selectable_popup_label_style(selected, true)
+            };
+            selected_row_line(
+                Line::from(vec![
+                    selection_marker(selected),
+                    selectable_popup_shortcut_span(shortcut),
+                    Span::styled(format!("{checkbox} {}", answer.label), style),
+                ]),
+                selected,
+            )
         })
         .collect()
 }

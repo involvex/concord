@@ -1,27 +1,28 @@
-use super::super::format::{RenderedText, TextHighlight, TextHighlightKind};
+use super::super::text::{RenderedText, TextHighlight, TextHighlightKind};
 
-pub(super) fn add_literal_mention_highlights(rendered: &mut RenderedText, mention: &str) {
+pub(super) fn add_literal_mention_highlights(
+    rendered: &mut RenderedText,
+    mention: &str,
+    kind: TextHighlightKind,
+) {
     let mut cursor = 0usize;
     while let Some(relative_start) = rendered.text[cursor..].find(mention) {
         let start = cursor.saturating_add(relative_start);
         let end = start.saturating_add(mention.len());
         if is_literal_mention_boundary(&rendered.text, start, end) {
-            rendered.highlights.push(TextHighlight {
-                start,
-                end,
-                // `@everyone`/`@here` always notify the current user, so they
-                // share the self-mention background colour.
-                kind: TextHighlightKind::SelfMention,
-            });
+            rendered.highlights.push(TextHighlight { start, end, kind });
         }
         cursor = end;
     }
 }
 
-pub(super) fn normalize_text_highlights(highlights: &mut Vec<TextHighlight>) {
-    highlights.sort_by_key(|highlight| (highlight.start, highlight.end));
+pub(super) fn normalize_mention_highlights(highlights: &mut Vec<TextHighlight>) {
+    let (mut mention_highlights, mut other_highlights): (Vec<_>, Vec<_>) = highlights
+        .drain(..)
+        .partition(|highlight| is_mention_highlight(highlight.kind));
+    mention_highlights.sort_by_key(|highlight| (highlight.start, highlight.end));
     let mut normalized: Vec<TextHighlight> = Vec::new();
-    for highlight in highlights.drain(..) {
+    for highlight in mention_highlights {
         let Some(last) = normalized.last_mut() else {
             normalized.push(highlight);
             continue;
@@ -38,7 +39,18 @@ pub(super) fn normalize_text_highlights(highlights: &mut Vec<TextHighlight>) {
             normalized.push(highlight);
         }
     }
+    normalized.append(&mut other_highlights);
+    normalized.sort_by_key(|highlight| (highlight.start, highlight.end));
     *highlights = normalized;
+}
+
+fn is_mention_highlight(kind: TextHighlightKind) -> bool {
+    matches!(
+        kind,
+        TextHighlightKind::SelfMention
+            | TextHighlightKind::OtherMention
+            | TextHighlightKind::RoleMention { .. }
+    )
 }
 
 fn is_literal_mention_boundary(value: &str, start: usize, end: usize) -> bool {

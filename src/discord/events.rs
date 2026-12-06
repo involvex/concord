@@ -1,529 +1,258 @@
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
 use crate::discord::ids::{
     Id,
-    marker::{
-        AttachmentMarker, ChannelMarker, EmojiMarker, GuildMarker, MessageMarker, RoleMarker,
-        UserMarker,
-    },
+    marker::{ChannelMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker},
 };
 
-use super::commands::{DownloadAttachmentSource, ForumPostArchiveState, ReactionEmoji};
+use super::commands::{
+    AttachmentDownloadId, DownloadAttachmentSource, MediaPlaybackRequestId,
+    MessageHistoryAfterMode, MessageSearchPage, MessageSearchQuery, ReactionEmoji,
+    StreamCaptureTargetsRequestId, TranslationTarget,
+};
+use super::{
+    ActivityInfo, AttachmentUpdate, ChannelInfo, ChannelRecipientInfo, CustomEmojiInfo, EmbedInfo,
+    FriendStatus, GuildBoostTier, GuildNotificationSettingsInfo, GuildOnboardingInfo,
+    GuildVerificationLevel, MemberInfo, MentionInfo, MessageComponentInfo, MessageInfo, PollInfo,
+    PremiumTier, PresenceStatus, ReactionUserInfo, ReadStateInfo, RelationshipInfo,
+    RelationshipUpdateInfo, RoleInfo, SnapshotAreas, StickerInfo, StreamCaptureTarget,
+    StreamCreateInfo, StreamDeleteInfo, StreamServerInfo, StreamUpdateInfo, ThreadGatewayInfo,
+    ThreadListSyncInfo, ThreadMemberInfo, ThreadMemberListUpdateInfo, ThreadMembersUpdateInfo,
+    UserProfileInfo, UserSettingsInfo, VoiceConnectionStatus, VoiceScope, VoiceServerInfo,
+    VoiceSoundKind, VoiceStateInfo, is_thread_kind,
+};
+use super::{ApplicationCommandChoiceInfo, ApplicationCommandInfo};
+use super::{ArchivedThreadsPage, ForumPostDataInfo};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum PresenceStatus {
-    Online,
-    Idle,
-    DoNotDisturb,
-    Offline,
-    Unknown,
-}
-
-impl PresenceStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Online => "Online",
-            Self::Idle => "Idle",
-            Self::DoNotDisturb => "Do Not Disturb",
-            Self::Offline => "Offline",
-            Self::Unknown => "Unknown",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum ActivityKind {
-    Playing,
-    Streaming,
-    Listening,
-    Watching,
-    Custom,
-    Competing,
-    Unknown,
-}
-
-impl ActivityKind {
-    pub fn from_code(code: u64) -> Self {
-        match code {
-            0 => Self::Playing,
-            1 => Self::Streaming,
-            2 => Self::Listening,
-            3 => Self::Watching,
-            4 => Self::Custom,
-            5 => Self::Competing,
-            _ => Self::Unknown,
-        }
-    }
+#[derive(Clone, Debug, PartialEq)]
+pub struct GatewayDispatchInfo {
+    pub event_type: String,
+    pub payload: Value,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ActivityEmoji {
-    pub name: String,
-    pub id: Option<Id<EmojiMarker>>,
-    pub animated: bool,
-}
-
-impl ActivityEmoji {
-    /// CDN URL for the emoji image, when this is a custom emoji (i.e. carries
-    /// an `id`). Returns `None` for unicode-only emojis, which render as text
-    /// and don't need a network fetch.
-    pub fn image_url(&self) -> Option<String> {
-        let id = self.id?;
-        let ext = if self.animated { "gif" } else { "png" };
-        Some(format!(
-            "https://cdn.discordapp.com/emojis/{}.{}",
-            id.get(),
-            ext
-        ))
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ActivityInfo {
-    pub kind: ActivityKind,
-    pub name: String,
-    pub details: Option<String>,
-    pub state: Option<String>,
-    pub url: Option<String>,
-    pub application_id: Option<String>,
-    pub emoji: Option<ActivityEmoji>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ChannelInfo {
-    pub guild_id: Option<Id<GuildMarker>>,
+pub struct ChannelUnreadInfo {
     pub channel_id: Id<ChannelMarker>,
-    pub parent_id: Option<Id<ChannelMarker>>,
-    pub position: Option<i32>,
-    pub last_message_id: Option<Id<MessageMarker>>,
-    pub name: String,
-    pub kind: String,
-    pub message_count: Option<u64>,
-    pub total_message_sent: Option<u64>,
-    pub thread_archived: Option<bool>,
-    pub thread_locked: Option<bool>,
-    /// Whether this thread is pinned in its parent forum/media channel.
-    /// Discord encodes the bit in `flags` (`PINNED = 1 << 1`). Only set on
-    /// threads inside forum-style parents.
-    pub thread_pinned: Option<bool>,
-    pub recipients: Option<Vec<ChannelRecipientInfo>>,
-    /// Channel-level permission overrides. The empty default means a
-    /// gateway/REST payload that omitted the field is treated as "no
-    /// channel-specific overrides", which matches Discord's behavior of
-    /// inheriting from the guild base permissions.
-    pub permission_overwrites: Vec<PermissionOverwriteInfo>,
-}
-
-/// Whether a `PermissionOverwriteInfo` targets a role or an individual member.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PermissionOverwriteKind {
-    Role,
-    Member,
-}
-
-/// A single channel-level allow/deny pair against either a role or a member.
-/// IDs are stored raw because the same field can refer to a role id, a member
-/// id, or the guild id (the `@everyone` role is keyed by the guild snowflake).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PermissionOverwriteInfo {
-    pub id: u64,
-    pub kind: PermissionOverwriteKind,
-    pub allow: u64,
-    pub deny: u64,
+    pub last_message_id: Option<Option<Id<MessageMarker>>>,
+    pub last_pin_timestamp: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ChannelRecipientInfo {
-    pub user_id: Id<UserMarker>,
-    pub display_name: String,
-    /// Discord login handle (`User.name`). Kept alongside `display_name` so
-    /// the @-mention picker can fuzzy-match on both the alias and the raw
-    /// username. `None` when the source payload didn't carry a username.
-    pub username: Option<String>,
-    pub is_bot: bool,
-    pub avatar_url: Option<String>,
-    pub status: Option<PresenceStatus>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MemberInfo {
-    pub user_id: Id<UserMarker>,
-    pub display_name: String,
-    /// Discord login handle (`User.name`). Same role as in
-    /// [`ChannelRecipientInfo::username`].
-    pub username: Option<String>,
-    pub is_bot: bool,
-    pub avatar_url: Option<String>,
-    pub role_ids: Vec<Id<RoleMarker>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VoiceStateInfo {
-    pub guild_id: Id<GuildMarker>,
-    pub channel_id: Option<Id<ChannelMarker>>,
-    pub user_id: Id<UserMarker>,
-    pub member: Option<MemberInfo>,
-    pub deaf: bool,
-    pub mute: bool,
-    pub self_deaf: bool,
-    pub self_mute: bool,
-    pub self_stream: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RoleInfo {
-    pub id: Id<RoleMarker>,
-    pub name: String,
-    pub color: Option<u32>,
-    pub position: i64,
-    pub hoist: bool,
-    /// Discord permission bitfield carried by this role. Used by
-    /// `DiscordState::can_view_channel` to compute base permissions and
-    /// detect ADMINISTRATOR.
-    pub permissions: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MentionInfo {
-    pub user_id: Id<UserMarker>,
-    /// Per-server nickname carried by this message's mention payload. Kept
-    /// separate from `display_name` so rendering can prefer a proven guild
-    /// alias while still using cached member names when the payload only has a
-    /// global display name or username.
-    pub guild_nick: Option<String>,
-    pub display_name: String,
-}
-
-/// One entry from the user's `guild_folders` setting. A folder with `id ==
-/// None` and a single member is an ungrouped guild. Discord stores those as
-/// "folders" too just for ordering. Real folders carry an integer id, an
-/// optional name, and an optional RGB color.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GuildFolder {
-    pub id: Option<u64>,
-    pub name: Option<String>,
-    pub color: Option<u32>,
-    pub guild_ids: Vec<Id<GuildMarker>>,
-}
-
-/// One entry from `READY.read_state.entries[]`. The Discord wire field
-/// `last_message_id` is renamed here because it actually carries the
-/// last *ACKED* id, not the newest message in the channel.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ReadStateInfo {
-    pub channel_id: Id<ChannelMarker>,
-    pub last_acked_message_id: Option<Id<MessageMarker>>,
-    pub mention_count: u32,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NotificationLevel {
-    AllMessages,
-    OnlyMentions,
-    NoMessages,
-    ParentDefault,
-}
-
-impl NotificationLevel {
-    pub const fn from_code(code: u64) -> Option<Self> {
-        match code {
-            0 => Some(Self::AllMessages),
-            1 => Some(Self::OnlyMentions),
-            2 => Some(Self::NoMessages),
-            3 => Some(Self::ParentDefault),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ChannelNotificationOverrideInfo {
-    pub channel_id: Id<ChannelMarker>,
-    pub message_notifications: Option<NotificationLevel>,
-    pub muted: bool,
-    pub mute_end_time: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GuildNotificationSettingsInfo {
-    pub guild_id: Option<Id<GuildMarker>>,
-    pub message_notifications: Option<NotificationLevel>,
-    pub muted: bool,
-    pub mute_end_time: Option<String>,
-    pub suppress_everyone: bool,
-    pub suppress_roles: bool,
-    pub channel_overrides: Vec<ChannelNotificationOverrideInfo>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CustomEmojiInfo {
-    pub id: Id<EmojiMarker>,
-    pub name: String,
-    pub animated: bool,
-    pub available: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AttachmentInfo {
-    pub id: Id<AttachmentMarker>,
-    pub filename: String,
-    pub url: String,
-    pub proxy_url: String,
-    pub content_type: Option<String>,
-    pub size: u64,
-    pub width: Option<u64>,
-    pub height: Option<u64>,
-    pub description: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EmbedFieldInfo {
-    pub name: String,
-    pub value: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EmbedInfo {
-    pub color: Option<u32>,
-    pub provider_name: Option<String>,
-    pub author_name: Option<String>,
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub timestamp: Option<String>,
-    pub fields: Vec<EmbedFieldInfo>,
-    pub footer_text: Option<String>,
-    pub url: Option<String>,
-    pub thumbnail_url: Option<String>,
-    pub thumbnail_proxy_url: Option<String>,
-    pub thumbnail_width: Option<u64>,
-    pub thumbnail_height: Option<u64>,
-    pub image_url: Option<String>,
-    pub image_proxy_url: Option<String>,
-    pub image_width: Option<u64>,
-    pub image_height: Option<u64>,
-    pub video_url: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct InlinePreviewInfo<'a> {
-    pub url: &'a str,
-    pub proxy_url: Option<&'a str>,
-    pub filename: &'a str,
-    pub width: Option<u64>,
-    pub height: Option<u64>,
-    pub accent_color: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct MessageKind {
-    code: u8,
-}
-
-impl MessageKind {
-    pub const fn new(code: u8) -> Self {
-        Self { code }
-    }
-
-    pub const fn regular() -> Self {
-        Self::new(0)
-    }
-
-    pub const fn code(self) -> u8 {
-        self.code
-    }
-
-    pub const fn is_regular(self) -> bool {
-        self.code == 0
-    }
-
-    pub const fn is_regular_or_reply(self) -> bool {
-        // if it's a message or a reply to one
-        self.code == 0 || self.code == 19
-    }
-
-    pub const fn known_label(self) -> Option<&'static str> {
-        match self.code {
-            0 => Some("Default"),
-            1 => Some("Recipient add"),
-            2 => Some("Recipient remove"),
-            3 => Some("Call"),
-            4 => Some("Channel name change"),
-            5 => Some("Channel icon change"),
-            6 => Some("Pinned message"),
-            7 => Some("User join"),
-            8 => Some("Guild boost"),
-            9 => Some("Guild boost tier 1"),
-            10 => Some("Guild boost tier 2"),
-            11 => Some("Guild boost tier 3"),
-            12 => Some("Channel follow add"),
-            14 => Some("Guild discovery disqualified"),
-            15 => Some("Guild discovery requalified"),
-            16 => Some("Guild discovery initial warning"),
-            17 => Some("Guild discovery final warning"),
-            18 => Some("Thread created"),
-            19 => Some("Reply"),
-            20 => Some("Chat input command"),
-            21 => Some("Thread starter message"),
-            22 => Some("Guild invite reminder"),
-            23 => Some("Context menu command"),
-            24 => Some("Auto moderation action"),
-            25 => Some("Role subscription purchase"),
-            26 => Some("Premium upsell"),
-            27 => Some("Stage start"),
-            28 => Some("Stage end"),
-            29 => Some("Stage speaker"),
-            31 => Some("Stage topic"),
-            32 => Some("Application premium subscription"),
-            36 => Some("Incident alert mode enabled"),
-            37 => Some("Incident alert mode disabled"),
-            38 => Some("Incident raid report"),
-            39 => Some("Incident false alarm report"),
-            44 => Some("Purchase notification"),
-            46 => Some("Poll result"),
-            _ => None,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self.known_label() {
-            Some(label) => label,
-            None => "Unknown message type",
-        }
-    }
-}
-
-impl Default for MessageKind {
-    fn default() -> Self {
-        Self::regular()
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MessageSnapshotInfo {
-    pub content: Option<String>,
-    pub sticker_names: Vec<String>,
-    pub mentions: Vec<MentionInfo>,
-    pub attachments: Vec<AttachmentInfo>,
-    pub embeds: Vec<EmbedInfo>,
-    pub source_channel_id: Option<Id<ChannelMarker>>,
-    pub timestamp: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReplyInfo {
-    pub author_id: Option<Id<UserMarker>>,
-    pub author: String,
-    pub content: Option<String>,
-    pub sticker_names: Vec<String>,
-    pub mentions: Vec<MentionInfo>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MessageReferenceInfo {
-    pub guild_id: Option<Id<GuildMarker>>,
-    pub channel_id: Option<Id<ChannelMarker>>,
-    pub message_id: Option<Id<MessageMarker>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PollInfo {
-    pub question: String,
-    pub answers: Vec<PollAnswerInfo>,
-    pub allow_multiselect: bool,
-    pub results_finalized: Option<bool>,
-    pub total_votes: Option<u64>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PollAnswerInfo {
-    pub answer_id: u8,
-    pub text: String,
-    pub vote_count: Option<u64>,
-    pub me_voted: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReactionInfo {
-    pub emoji: ReactionEmoji,
-    pub count: u64,
-    pub me: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReactionUserInfo {
-    pub user_id: Id<UserMarker>,
-    pub display_name: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReactionUsersInfo {
-    pub emoji: ReactionEmoji,
-    pub users: Vec<ReactionUserInfo>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MessageInfo {
-    pub guild_id: Option<Id<GuildMarker>>,
-    pub channel_id: Id<ChannelMarker>,
-    pub message_id: Id<MessageMarker>,
-    pub author_id: Id<UserMarker>,
-    pub author: String,
-    pub author_avatar_url: Option<String>,
-    pub author_role_ids: Vec<Id<RoleMarker>>,
-    pub message_kind: MessageKind,
-    pub reference: Option<MessageReferenceInfo>,
-    pub reply: Option<ReplyInfo>,
+pub struct MessageUpdateEventFields {
     pub poll: Option<PollInfo>,
-    pub pinned: bool,
-    pub reactions: Vec<ReactionInfo>,
     pub content: Option<String>,
-    pub sticker_names: Vec<String>,
-    pub mentions: Vec<MentionInfo>,
-    pub attachments: Vec<AttachmentInfo>,
-    pub embeds: Vec<EmbedInfo>,
-    pub forwarded_snapshots: Vec<MessageSnapshotInfo>,
+    pub stickers: Option<Vec<StickerInfo>>,
+    pub mentions: Option<Vec<MentionInfo>>,
+    pub mention_everyone: Option<bool>,
+    pub mention_roles: Option<Vec<Id<RoleMarker>>>,
+    pub flags: Option<u64>,
+    pub pinned: Option<bool>,
+    pub attachments: AttachmentUpdate,
+    pub embeds: Option<Vec<EmbedInfo>>,
+    pub components: Option<Vec<MessageComponentInfo>>,
     pub edited_timestamp: Option<String>,
 }
 
-impl Default for MessageInfo {
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageUpdateDispatchInfo {
+    pub guild_id: Option<Id<GuildMarker>>,
+    pub channel_id: Id<ChannelMarker>,
+    pub message_id: Id<MessageMarker>,
+    pub fields: MessageUpdateEventFields,
+    pub extra_fields: BTreeMap<String, Value>,
+}
+
+impl Default for MessageUpdateEventFields {
     fn default() -> Self {
         Self {
-            guild_id: None,
-            channel_id: Id::new(1),
-            message_id: Id::new(1),
-            author_id: Id::new(1),
-            author: String::new(),
-            author_avatar_url: None,
-            author_role_ids: Vec::new(),
-            message_kind: MessageKind::default(),
-            reference: None,
-            reply: None,
             poll: None,
-            pinned: false,
-            reactions: Vec::new(),
             content: None,
-            sticker_names: Vec::new(),
-            mentions: Vec::new(),
-            attachments: Vec::new(),
-            embeds: Vec::new(),
-            forwarded_snapshots: Vec::new(),
+            stickers: None,
+            mentions: None,
+            mention_everyone: None,
+            mention_roles: None,
+            flags: None,
+            pinned: None,
+            attachments: AttachmentUpdate::Unchanged,
+            embeds: None,
+            components: None,
             edited_timestamp: None,
         }
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AttachmentUpdate {
-    Unchanged,
-    Replace(Vec<AttachmentInfo>),
+pub struct PresenceEventFields {
+    pub user_id: Id<UserMarker>,
+    pub status: PresenceStatus,
+    pub activities: Vec<ActivityInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserGuildSettingsInfo {
+    pub notification_settings: GuildNotificationSettingsInfo,
+    pub extra_fields: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuildMemberListItem {
+    Member {
+        member: MemberInfo,
+        presence: Option<PresenceEventFields>,
+    },
+    Group {
+        id: String,
+        count: u64,
+    },
+    Unknown {
+        raw: Value,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuildMemberListOperation {
+    Sync {
+        range: (u32, u32),
+        items: Vec<GuildMemberListItem>,
+    },
+    Insert {
+        index: u32,
+        item: GuildMemberListItem,
+    },
+    Update {
+        index: u32,
+        item: GuildMemberListItem,
+    },
+    Delete {
+        index: u32,
+    },
+    Invalidate {
+        range: (u32, u32),
+    },
+    /// An operation Concord does not understand cannot be treated as a no-op.
+    /// Keeping the raw value lets state invalidate the list conservatively and
+    /// preserves enough data to add support once Discord introduces it.
+    Unknown {
+        name: Option<String>,
+        raw: Value,
+    },
+}
+
+impl GuildMemberListOperation {
+    pub fn items(&self) -> &[GuildMemberListItem] {
+        match self {
+            Self::Sync { items, .. } => items,
+            Self::Insert { item, .. } | Self::Update { item, .. } => std::slice::from_ref(item),
+            Self::Delete { .. } | Self::Invalidate { .. } | Self::Unknown { .. } => &[],
+        }
+    }
+}
+
+impl GuildMemberListItem {
+    pub fn member(&self) -> Option<(&MemberInfo, Option<&PresenceEventFields>)> {
+        match self {
+            Self::Member { member, presence } => Some((member, presence.as_ref())),
+            Self::Group { .. } | Self::Unknown { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuildMemberListUpdateInfo {
+    pub guild_id: Id<GuildMarker>,
+    pub list_id: Option<String>,
+    pub member_count: Option<u64>,
+    pub online_count: Option<u32>,
+    pub groups: Vec<Value>,
+    pub ops: Vec<GuildMemberListOperation>,
+    pub extra_fields: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReadySnapshotInfo {
+    /// `None` means the source payload omitted the field, so existing state
+    /// must not be reconciled from an incomplete test or future payload.
+    pub guild_ids: Option<Vec<Id<GuildMarker>>>,
+    /// Guild channel collections are authoritative when present in READY.
+    pub guild_channel_ids: BTreeMap<Id<GuildMarker>, Vec<Id<ChannelMarker>>>,
+    /// READY and READY_SUPPLEMENTAL together form the private-channel snapshot.
+    pub private_channel_ids: Option<Vec<Id<ChannelMarker>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuildMembersChunkInfo {
+    pub guild_id: Id<GuildMarker>,
+    pub members: Vec<MemberInfo>,
+    pub presences: Vec<PresenceEventFields>,
+    pub chunk_index: Option<u64>,
+    pub chunk_count: Option<u64>,
+    pub nonce: Option<String>,
+    pub not_found: Vec<Id<UserMarker>>,
+    pub extra_fields: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug)]
 pub enum AppEvent {
+    GatewayDispatchReceived {
+        dispatch: GatewayDispatchInfo,
+    },
     Ready {
         user: String,
         user_id: Option<Id<UserMarker>>,
     },
+    ReadyUserDirectory {
+        users: Vec<ChannelRecipientInfo>,
+    },
+    /// Marks the end of READY parsing. State uses the complete ID sets to
+    /// remove guilds and guild channels that belonged only to an older
+    /// Gateway session. Private channels wait for READY_SUPPLEMENTAL.
+    ReadySnapshotComplete {
+        snapshot: ReadySnapshotInfo,
+    },
+    /// Marks the end of READY_SUPPLEMENTAL private-channel parsing so the
+    /// READY and supplemental ID sets can be reconciled as one snapshot.
+    ReadySupplementalComplete {
+        private_channel_ids: Vec<Id<ChannelMarker>>,
+    },
+    SignedOut,
     CurrentUserCapabilities {
-        can_use_animated_custom_emojis: bool,
+        premium_tier: PremiumTier,
+    },
+    CurrentUserVerification {
+        email_verified: Option<bool>,
+        phone_verified: Option<bool>,
+        mfa_enabled: Option<bool>,
+    },
+    UserIdentityUpdate {
+        user_id: Id<UserMarker>,
+        username: String,
+        global_name: Option<String>,
+        avatar_url: Option<String>,
+        is_bot: bool,
+    },
+    ApplicationCommandsLoaded {
+        guild_id: Option<Id<GuildMarker>>,
+        commands: Vec<ApplicationCommandInfo>,
+    },
+    ApplicationCommandIndexUpdated {
+        guild_id: Id<GuildMarker>,
+    },
+    InteractionSucceeded {
+        interaction_id: u64,
+        nonce: Option<String>,
+        correlated: bool,
+    },
+    InteractionFailed {
+        interaction_id: u64,
+        nonce: Option<String>,
+        reason_code: u64,
+        correlated: bool,
+    },
+    ApplicationCommandAutocompleteResponse {
+        nonce: Option<String>,
+        choices: Vec<ApplicationCommandChoiceInfo>,
     },
     GuildCreate {
         guild_id: Id<GuildMarker>,
@@ -532,28 +261,62 @@ pub enum AppEvent {
         /// Snowflake of the guild owner. The owner short-circuits permission
         /// checks (sees every channel regardless of overwrites).
         owner_id: Option<Id<UserMarker>>,
+        boost_tier: GuildBoostTier,
+        boost_count: u32,
+        verification_level: Option<GuildVerificationLevel>,
+        mfa_level: Option<u64>,
+        features: Option<Vec<String>>,
+        onboarding: Option<GuildOnboardingInfo>,
         channels: Vec<ChannelInfo>,
+        /// Whether the Gateway payload contained the guild's `threads` array.
+        /// An empty array clears the snapshot, while an omitted field in
+        /// `CLIENT_STATE_V2` partial mode must preserve cached thread state.
+        thread_snapshot_complete: bool,
+        current_user_thread_members: Vec<ThreadMemberInfo>,
         members: Vec<MemberInfo>,
-        presences: Vec<(Id<UserMarker>, PresenceStatus)>,
-        roles: Vec<RoleInfo>,
+        presences: Vec<PresenceEventFields>,
+        roles: Option<Vec<RoleInfo>>,
         emojis: Vec<CustomEmojiInfo>,
     },
     GuildUpdate {
         guild_id: Id<GuildMarker>,
         name: String,
         owner_id: Option<Id<UserMarker>>,
+        // `Some` only when this GUILD_UPDATE payload actually carried the field,
+        // so a rename does not reset a guild's boost state to unboosted.
+        boost_tier: Option<GuildBoostTier>,
+        boost_count: Option<u32>,
+        verification_level: Option<GuildVerificationLevel>,
+        mfa_level: Option<u64>,
+        features: Option<Vec<String>>,
+        onboarding: Option<GuildOnboardingInfo>,
         roles: Option<Vec<RoleInfo>>,
         emojis: Option<Vec<CustomEmojiInfo>>,
+    },
+    GuildOnboardingUpdate {
+        guild_id: Id<GuildMarker>,
+        onboarding: GuildOnboardingInfo,
     },
     GuildRolesUpdate {
         guild_id: Id<GuildMarker>,
         roles: Vec<RoleInfo>,
+    },
+    GuildRoleUpsert {
+        guild_id: Id<GuildMarker>,
+        role: RoleInfo,
+    },
+    GuildRoleDelete {
+        guild_id: Id<GuildMarker>,
+        role_id: Id<RoleMarker>,
     },
     GuildEmojisUpdate {
         guild_id: Id<GuildMarker>,
         emojis: Vec<CustomEmojiInfo>,
     },
     GuildDelete {
+        guild_id: Id<GuildMarker>,
+    },
+    GuildUnavailable {
         guild_id: Id<GuildMarker>,
     },
     SelectedGuildChanged {
@@ -563,32 +326,74 @@ pub enum AppEvent {
         channel_id: Option<Id<ChannelMarker>>,
     },
     ChannelUpsert(ChannelInfo),
+    LazyPrivateChannelUpsert {
+        channel: ChannelInfo,
+        recipient_ids: Vec<Id<UserMarker>>,
+    },
+    ChannelRecipientAdd {
+        channel_id: Id<ChannelMarker>,
+        recipient: ChannelRecipientInfo,
+    },
+    ChannelRecipientRemove {
+        channel_id: Id<ChannelMarker>,
+        user_id: Id<UserMarker>,
+    },
     ChannelDelete {
         guild_id: Option<Id<GuildMarker>>,
         channel_id: Id<ChannelMarker>,
     },
-    MessageCreate {
+    ThreadUpsert {
+        thread: ThreadGatewayInfo,
+        created: bool,
+    },
+    ThreadListSync {
+        sync: ThreadListSyncInfo,
+    },
+    ThreadMembersUpdateDispatch {
+        update: ThreadMembersUpdateInfo,
+    },
+    ThreadMemberListUpdate {
+        update: ThreadMemberListUpdateInfo,
+    },
+    ThreadMemberUpdate {
         guild_id: Option<Id<GuildMarker>>,
         channel_id: Id<ChannelMarker>,
-        message_id: Id<MessageMarker>,
-        author_id: Id<UserMarker>,
-        author: String,
-        author_avatar_url: Option<String>,
-        author_role_ids: Vec<Id<RoleMarker>>,
-        message_kind: MessageKind,
-        reference: Option<MessageReferenceInfo>,
-        reply: Option<ReplyInfo>,
-        poll: Option<PollInfo>,
-        content: Option<String>,
-        sticker_names: Vec<String>,
-        mentions: Vec<MentionInfo>,
-        attachments: Vec<AttachmentInfo>,
-        embeds: Vec<EmbedInfo>,
-        forwarded_snapshots: Vec<MessageSnapshotInfo>,
+        member: ThreadMemberInfo,
+    },
+    MessageCreate {
+        message: MessageInfo,
+    },
+    MessageSendFailed {
+        channel_id: Id<ChannelMarker>,
+        nonce: Id<MessageMarker>,
+    },
+    MessageSendRateLimited {
+        channel_id: Id<ChannelMarker>,
+        retry_after_millis: u64,
+    },
+    MessageSendCooldownStarted {
+        channel_id: Id<ChannelMarker>,
+        duration_millis: u64,
     },
     MessageHistoryLoaded {
         channel_id: Id<ChannelMarker>,
         before: Option<Id<MessageMarker>>,
+        messages: Vec<MessageInfo>,
+    },
+    MessageHistoryRefreshed {
+        channel_id: Id<ChannelMarker>,
+        messages: Vec<MessageInfo>,
+    },
+    MessageHistoryAfterLoaded {
+        channel_id: Id<ChannelMarker>,
+        after: Id<MessageMarker>,
+        messages: Vec<MessageInfo>,
+        has_more: bool,
+        mode: MessageHistoryAfterMode,
+    },
+    MessageHistoryAroundLoaded {
+        channel_id: Id<ChannelMarker>,
+        message_id: Id<MessageMarker>,
         messages: Vec<MessageInfo>,
     },
     ThreadPreviewLoaded {
@@ -599,45 +404,86 @@ pub enum AppEvent {
         channel_id: Id<ChannelMarker>,
         message_id: Id<MessageMarker>,
     },
-    ForumPostsLoaded {
+    ForumPostDataLoaded {
         channel_id: Id<ChannelMarker>,
-        archive_state: ForumPostArchiveState,
-        offset: usize,
-        next_offset: usize,
-        posts: Vec<ChannelInfo>,
-        preview_messages: Vec<MessageInfo>,
+        requested_thread_ids: Vec<Id<ChannelMarker>>,
+        posts: Vec<ForumPostDataInfo>,
+    },
+    ForumPostDataLoadFailed {
+        channel_id: Id<ChannelMarker>,
+        thread_ids: Vec<Id<ChannelMarker>>,
+        message: String,
+    },
+    ArchivedThreadsLoaded {
+        guild_id: Id<GuildMarker>,
+        channel_id: Id<ChannelMarker>,
+        before: Option<String>,
+        page: ArchivedThreadsPage,
+    },
+    ArchivedThreadsLoadFailed {
+        guild_id: Id<GuildMarker>,
+        channel_id: Id<ChannelMarker>,
+        before: Option<String>,
+        message: String,
+    },
+    MessageSearchLoaded {
+        request_id: u64,
+        page: MessageSearchPage,
+    },
+    MessageSearchLoadFailed {
+        request_id: u64,
+        query: MessageSearchQuery,
+        message: String,
+    },
+    InboxMentionsLoaded {
+        request_id: u64,
+        before: Option<Id<MessageMarker>>,
+        messages: Vec<MessageInfo>,
         has_more: bool,
     },
-    ForumPostsLoadFailed {
-        channel_id: Id<ChannelMarker>,
-        archive_state: ForumPostArchiveState,
-        offset: usize,
+    InboxMentionsLoadFailed {
+        request_id: u64,
+        before: Option<Id<MessageMarker>>,
+    },
+    InboxRecentMentionDeleted {
+        message_id: Id<MessageMarker>,
+    },
+    InboxRecentMentionDeleteFailed {
+        message_id: Id<MessageMarker>,
         message: String,
+    },
+    InboxChannelMessagesLoaded {
+        request_id: u64,
+        channel_id: Id<ChannelMarker>,
+        messages: Vec<MessageInfo>,
+    },
+    InboxChannelMessagesLoadFailed {
+        request_id: u64,
+        channel_id: Id<ChannelMarker>,
     },
     MessageHistoryLoadFailed {
         channel_id: Id<ChannelMarker>,
+        target: MessageHistoryLoadTarget,
         message: String,
     },
-    MessageUpdate {
-        guild_id: Option<Id<GuildMarker>>,
-        channel_id: Id<ChannelMarker>,
-        message_id: Id<MessageMarker>,
-        poll: Option<PollInfo>,
-        content: Option<String>,
-        sticker_names: Option<Vec<String>>,
-        mentions: Option<Vec<MentionInfo>>,
-        attachments: AttachmentUpdate,
-        embeds: Option<Vec<EmbedInfo>>,
-        edited_timestamp: Option<String>,
+    MessageUpdateDispatch {
+        update: MessageUpdateDispatchInfo,
     },
     MessageDelete {
         guild_id: Option<Id<GuildMarker>>,
         channel_id: Id<ChannelMarker>,
         message_id: Id<MessageMarker>,
     },
-    GuildMemberListCounts {
-        guild_id: Id<GuildMarker>,
-        online: u32,
+    MessageDeleteBulk {
+        guild_id: Option<Id<GuildMarker>>,
+        channel_id: Id<ChannelMarker>,
+        message_ids: Vec<Id<MessageMarker>>,
+    },
+    GuildMemberListUpdate {
+        update: GuildMemberListUpdateInfo,
+    },
+    GuildMembersChunk {
+        chunk: GuildMembersChunkInfo,
     },
     GuildMemberUpsert {
         guild_id: Id<GuildMarker>,
@@ -652,25 +498,79 @@ pub enum AppEvent {
         user_id: Id<UserMarker>,
     },
     PresenceUpdate {
-        guild_id: Id<GuildMarker>,
-        user_id: Id<UserMarker>,
-        status: PresenceStatus,
+        guild_id: Option<Id<GuildMarker>>,
+        presence: PresenceEventFields,
+    },
+    /// Rich Presence activities published by local apps over the RPC socket. Not a
+    /// gateway dispatch: emitted so the profile popup can list detectable apps. It
+    /// does not change presence on its own.
+    RichPresenceDetected {
         activities: Vec<ActivityInfo>,
     },
-    UserPresenceUpdate {
-        user_id: Id<UserMarker>,
-        status: PresenceStatus,
-        activities: Vec<ActivityInfo>,
+    /// Rich Presence server could not take over `discord-ipc-0` (or any socket),
+    /// so local apps likely relay through another client. Surfaced as a toast
+    /// because the silent fallback is otherwise invisible.
+    RichPresenceWarning {
+        message: String,
     },
     VoiceStateUpdate {
         state: VoiceStateInfo,
+    },
+    VoiceSpeakingUpdate {
+        scope: VoiceScope,
+        channel_id: Id<ChannelMarker>,
+        user_id: Id<UserMarker>,
+        speaking: bool,
+    },
+    VoiceServerUpdate {
+        server: VoiceServerInfo,
+    },
+    StreamCreate {
+        stream: StreamCreateInfo,
+    },
+    StreamUpdate {
+        stream: StreamUpdateInfo,
+    },
+    StreamServerUpdate {
+        server: StreamServerInfo,
+    },
+    StreamDelete {
+        stream: StreamDeleteInfo,
+    },
+    VoiceConnectionStatusChanged {
+        scope: VoiceScope,
+        channel_id: Option<Id<ChannelMarker>>,
+        status: VoiceConnectionStatus,
+        message: Option<String>,
+    },
+    VoiceAudioSourcesLoaded {
+        request_id: u64,
+        inputs: Vec<(String, String)>,
+        outputs: Vec<(String, String)>,
+        error: Option<String>,
+    },
+    VoiceAudioSourcesApplyFailed {
+        requested_input_source: Option<String>,
+        requested_output_source: Option<String>,
+        active_input_source: Option<String>,
+        active_output_source: Option<String>,
+        message: String,
+    },
+    VoiceSound {
+        kind: VoiceSoundKind,
+    },
+    /// A DM or group-DM call ended; every voice state in that channel is dropped.
+    CallDelete {
+        channel_id: Id<ChannelMarker>,
     },
     /// Discord's TYPING_START dispatch: emitted ~10s before the typing
     /// indicator should expire. The dashboard tracks the latest timestamp
     /// per (channel, user) and shows "X is typing…" while it's fresh.
     TypingStart {
+        guild_id: Option<Id<GuildMarker>>,
         channel_id: Id<ChannelMarker>,
         user_id: Id<UserMarker>,
+        member: Option<MemberInfo>,
     },
     CurrentUserReactionAdd {
         channel_id: Id<ChannelMarker>,
@@ -712,6 +612,11 @@ pub enum AppEvent {
         message_id: Id<MessageMarker>,
         pinned: bool,
     },
+    ChannelPinsUpdate {
+        guild_id: Option<Id<GuildMarker>>,
+        channel_id: Id<ChannelMarker>,
+        last_pin_timestamp: Option<String>,
+    },
     PinnedMessagesLoaded {
         channel_id: Id<ChannelMarker>,
         messages: Vec<MessageInfo>,
@@ -728,23 +633,112 @@ pub enum AppEvent {
     ReactionUsersLoaded {
         channel_id: Id<ChannelMarker>,
         message_id: Id<MessageMarker>,
-        reactions: Vec<ReactionUsersInfo>,
+        emoji: ReactionEmoji,
+        users: Vec<ReactionUserInfo>,
+        next_after: Option<Id<UserMarker>>,
+        /// The cursor this page was requested with: `None` replaces the emoji's
+        /// users (first page), `Some` appends (next page).
+        after: Option<Id<UserMarker>>,
     },
-    GuildFoldersUpdate {
-        folders: Vec<GuildFolder>,
+    ReactionUsersLoadFailed {
+        channel_id: Id<ChannelMarker>,
+        message_id: Id<MessageMarker>,
+        emoji: ReactionEmoji,
     },
-    UserGuildNotificationSettingsInit {
-        settings: Vec<GuildNotificationSettingsInfo>,
+    UserSettingsUpdate {
+        settings: UserSettingsInfo,
     },
-    UserGuildNotificationSettingsUpdate {
-        settings: GuildNotificationSettingsInfo,
+    UserNotificationSettingsUpdate {
+        flags: u64,
+    },
+    UserGuildSettingsInit {
+        settings: Vec<UserGuildSettingsInfo>,
+    },
+    UserGuildSettingsSync {
+        settings: Vec<UserGuildSettingsInfo>,
+        partial: bool,
+        version: Option<i64>,
+    },
+    UserGuildSettingsUpdate {
+        settings: UserGuildSettingsInfo,
     },
     GatewayError {
         message: String,
     },
+    /// A REST action was refused until Discord's CAPTCHA is solved. `action`
+    /// labels what was attempted (e.g. "send message"). Shown as a transient
+    /// toast, never the gateway-error banner, since the connection is fine.
+    CaptchaRequired {
+        action: String,
+    },
+    MediaPlaybackWindowReady {
+        request_id: MediaPlaybackRequestId,
+        url: String,
+    },
+    StreamPlaybackWindowReady {
+        scope: VoiceScope,
+        channel_id: Id<ChannelMarker>,
+        user_id: Id<UserMarker>,
+    },
+    StreamPlaybackEnded {
+        scope: VoiceScope,
+        channel_id: Id<ChannelMarker>,
+        user_id: Id<UserMarker>,
+        reconnecting: bool,
+    },
+    StreamCaptureTargetsLoaded {
+        request_id: StreamCaptureTargetsRequestId,
+        scope: VoiceScope,
+        channel_id: Id<ChannelMarker>,
+        targets: Vec<StreamCaptureTarget>,
+        error: Option<String>,
+    },
+    StreamBroadcastStarted {
+        scope: VoiceScope,
+        channel_id: Id<ChannelMarker>,
+    },
+    StreamBroadcastAudioUnavailable {
+        message: String,
+    },
+    StreamBroadcastStartFailed {
+        scope: VoiceScope,
+        channel_id: Id<ChannelMarker>,
+    },
+    StreamBroadcastEnded {
+        scope: VoiceScope,
+        channel_id: Id<ChannelMarker>,
+    },
+    AttachmentDownloadStarted {
+        id: AttachmentDownloadId,
+        filename: String,
+        total_bytes: Option<u64>,
+        source: DownloadAttachmentSource,
+    },
+    AttachmentDownloadProgress {
+        id: AttachmentDownloadId,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
     AttachmentDownloadCompleted {
+        id: AttachmentDownloadId,
         path: String,
         source: DownloadAttachmentSource,
+    },
+    AttachmentDownloadFailed {
+        id: AttachmentDownloadId,
+        filename: String,
+        message: String,
+        source: DownloadAttachmentSource,
+    },
+    TranslationCompleted {
+        request_id: u64,
+        target: TranslationTarget,
+        translated_text: String,
+    },
+    TranslationFailed {
+        request_id: u64,
+        target: TranslationTarget,
+        message: String,
     },
     UpdateAvailable {
         latest_version: String,
@@ -766,6 +760,11 @@ pub enum AppEvent {
         guild_id: Option<Id<GuildMarker>>,
         message: String,
     },
+    UserProfileUpdateFailed {
+        user_id: Id<UserMarker>,
+        guild_id: Option<Id<GuildMarker>>,
+        message: String,
+    },
     UserNoteLoaded {
         user_id: Id<UserMarker>,
         note: Option<String>,
@@ -776,27 +775,1010 @@ pub enum AppEvent {
     RelationshipUpsert {
         relationship: RelationshipInfo,
     },
+    RelationshipUpdate {
+        update: RelationshipUpdateInfo,
+    },
     RelationshipRemove {
         user_id: Id<UserMarker>,
+        status: Option<FriendStatus>,
     },
-    /// Tells the TUI to switch to a specific channel after a
-    /// REST-side action (e.g. opening a DM) creates or resolves a channel
-    /// outside the gateway flow. The channel itself must already be in
-    /// state (typically because a prior `ChannelUpsert` for the same id
-    /// arrived first).
-    ActivateChannel {
-        channel_id: Id<ChannelMarker>,
-    },
+    /// Full read-state replacement used by internal and test data sources.
     ReadStateInit {
         entries: Vec<ReadStateInfo>,
+    },
+    /// READY read states with their versioned-array replacement semantics.
+    ReadStateSync {
+        entries: Vec<ReadStateInfo>,
+        partial: bool,
+        version: Option<i64>,
     },
     /// Gateway `MESSAGE_ACK` or a locally synthesized ack on activation.
     MessageAck {
         channel_id: Id<ChannelMarker>,
         message_id: Id<MessageMarker>,
-        mention_count: u32,
+        mention_count: Option<u32>,
+        flags: Option<u64>,
+        last_viewed: Option<u64>,
+        /// Gateway acknowledgements carry the aggregate read-state version.
+        /// Locally synthesized optimistic acknowledgements leave it unknown.
+        version: Option<i64>,
     },
+    FeatureReadStateAck {
+        read_state_type: u8,
+        resource_id: u64,
+        entity_id: u64,
+        version: i64,
+    },
+    ChannelPinsAck {
+        channel_id: Id<ChannelMarker>,
+        timestamp: String,
+        version: i64,
+    },
+    ChannelUnreadUpdate {
+        guild_id: Id<GuildMarker>,
+        channels: Vec<ChannelUnreadInfo>,
+    },
+    GatewayResumed,
+    GatewayReidentified,
     GatewayClosed,
+    /// Optimistic update for the current user's notification level on a thread,
+    /// published by the `SetThreadNotificationLevel` command handler on success.
+    ThreadNotificationLevelUpdate {
+        channel_id: Id<ChannelMarker>,
+        flags: u64,
+    },
+    /// Optimistic update for the current user's thread member mute settings.
+    ThreadMuteUpdate {
+        channel_id: Id<ChannelMarker>,
+        muted: bool,
+        mute_end_time: Option<String>,
+        selected_time_window: Option<i64>,
+    },
+}
+
+macro_rules! define_app_event_kinds {
+    ($($kind:ident: $pattern:pat,)*) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum AppEventKind {
+            $($kind,)*
+        }
+
+        impl AppEvent {
+            pub(crate) fn kind(&self) -> AppEventKind {
+                match self {
+                    $($pattern => AppEventKind::$kind,)*
+                }
+            }
+        }
+    };
+}
+
+define_app_event_kinds! {
+    GatewayDispatchReceived: AppEvent::GatewayDispatchReceived { .. },
+    Ready: AppEvent::Ready { .. },
+    ReadyUserDirectory: AppEvent::ReadyUserDirectory { .. },
+    ReadySnapshotComplete: AppEvent::ReadySnapshotComplete { .. },
+    ReadySupplementalComplete: AppEvent::ReadySupplementalComplete { .. },
+    SignedOut: AppEvent::SignedOut,
+    CurrentUserCapabilities: AppEvent::CurrentUserCapabilities { .. },
+    CurrentUserVerification: AppEvent::CurrentUserVerification { .. },
+    UserIdentityUpdate: AppEvent::UserIdentityUpdate { .. },
+    ApplicationCommandsLoaded: AppEvent::ApplicationCommandsLoaded { .. },
+    ApplicationCommandIndexUpdated: AppEvent::ApplicationCommandIndexUpdated { .. },
+    InteractionSucceeded: AppEvent::InteractionSucceeded { .. },
+    InteractionFailed: AppEvent::InteractionFailed { .. },
+    ApplicationCommandAutocompleteResponse: AppEvent::ApplicationCommandAutocompleteResponse { .. },
+    GuildCreate: AppEvent::GuildCreate { .. },
+    GuildUpdate: AppEvent::GuildUpdate { .. },
+    GuildOnboardingUpdate: AppEvent::GuildOnboardingUpdate { .. },
+    GuildRolesUpdate: AppEvent::GuildRolesUpdate { .. },
+    GuildRoleUpsert: AppEvent::GuildRoleUpsert { .. },
+    GuildRoleDelete: AppEvent::GuildRoleDelete { .. },
+    GuildEmojisUpdate: AppEvent::GuildEmojisUpdate { .. },
+    GuildDelete: AppEvent::GuildDelete { .. },
+    GuildUnavailable: AppEvent::GuildUnavailable { .. },
+    SelectedGuildChanged: AppEvent::SelectedGuildChanged { .. },
+    SelectedMessageChannelChanged: AppEvent::SelectedMessageChannelChanged { .. },
+    ChannelUpsert: AppEvent::ChannelUpsert(_),
+    LazyPrivateChannelUpsert: AppEvent::LazyPrivateChannelUpsert { .. },
+    ChannelRecipientAdd: AppEvent::ChannelRecipientAdd { .. },
+    ChannelRecipientRemove: AppEvent::ChannelRecipientRemove { .. },
+    ChannelDelete: AppEvent::ChannelDelete { .. },
+    ThreadUpsert: AppEvent::ThreadUpsert { .. },
+    ThreadListSync: AppEvent::ThreadListSync { .. },
+    ThreadMembersUpdateDispatch: AppEvent::ThreadMembersUpdateDispatch { .. },
+    ThreadMemberListUpdate: AppEvent::ThreadMemberListUpdate { .. },
+    ThreadMemberUpdate: AppEvent::ThreadMemberUpdate { .. },
+    MessageCreate: AppEvent::MessageCreate { .. },
+    MessageSendFailed: AppEvent::MessageSendFailed { .. },
+    MessageSendRateLimited: AppEvent::MessageSendRateLimited { .. },
+    MessageSendCooldownStarted: AppEvent::MessageSendCooldownStarted { .. },
+    MessageHistoryLoaded: AppEvent::MessageHistoryLoaded { .. },
+    MessageHistoryRefreshed: AppEvent::MessageHistoryRefreshed { .. },
+    MessageHistoryAfterLoaded: AppEvent::MessageHistoryAfterLoaded { .. },
+    MessageHistoryAroundLoaded: AppEvent::MessageHistoryAroundLoaded { .. },
+    ThreadPreviewLoaded: AppEvent::ThreadPreviewLoaded { .. },
+    ThreadPreviewLoadFailed: AppEvent::ThreadPreviewLoadFailed { .. },
+    ForumPostDataLoaded: AppEvent::ForumPostDataLoaded { .. },
+    ForumPostDataLoadFailed: AppEvent::ForumPostDataLoadFailed { .. },
+    ArchivedThreadsLoaded: AppEvent::ArchivedThreadsLoaded { .. },
+    ArchivedThreadsLoadFailed: AppEvent::ArchivedThreadsLoadFailed { .. },
+    MessageSearchLoaded: AppEvent::MessageSearchLoaded { .. },
+    MessageSearchLoadFailed: AppEvent::MessageSearchLoadFailed { .. },
+    InboxMentionsLoaded: AppEvent::InboxMentionsLoaded { .. },
+    InboxMentionsLoadFailed: AppEvent::InboxMentionsLoadFailed { .. },
+    InboxRecentMentionDeleted: AppEvent::InboxRecentMentionDeleted { .. },
+    InboxRecentMentionDeleteFailed: AppEvent::InboxRecentMentionDeleteFailed { .. },
+    InboxChannelMessagesLoaded: AppEvent::InboxChannelMessagesLoaded { .. },
+    InboxChannelMessagesLoadFailed: AppEvent::InboxChannelMessagesLoadFailed { .. },
+    MessageHistoryLoadFailed: AppEvent::MessageHistoryLoadFailed { .. },
+    MessageUpdateDispatch: AppEvent::MessageUpdateDispatch { .. },
+    MessageDelete: AppEvent::MessageDelete { .. },
+    MessageDeleteBulk: AppEvent::MessageDeleteBulk { .. },
+    GuildMemberListUpdate: AppEvent::GuildMemberListUpdate { .. },
+    GuildMembersChunk: AppEvent::GuildMembersChunk { .. },
+    GuildMemberUpsert: AppEvent::GuildMemberUpsert { .. },
+    GuildMemberAdd: AppEvent::GuildMemberAdd { .. },
+    GuildMemberRemove: AppEvent::GuildMemberRemove { .. },
+    PresenceUpdate: AppEvent::PresenceUpdate { .. },
+    RichPresenceDetected: AppEvent::RichPresenceDetected { .. },
+    RichPresenceWarning: AppEvent::RichPresenceWarning { .. },
+    VoiceStateUpdate: AppEvent::VoiceStateUpdate { .. },
+    VoiceSpeakingUpdate: AppEvent::VoiceSpeakingUpdate { .. },
+    VoiceServerUpdate: AppEvent::VoiceServerUpdate { .. },
+    StreamCreate: AppEvent::StreamCreate { .. },
+    StreamUpdate: AppEvent::StreamUpdate { .. },
+    StreamServerUpdate: AppEvent::StreamServerUpdate { .. },
+    StreamDelete: AppEvent::StreamDelete { .. },
+    VoiceConnectionStatusChanged: AppEvent::VoiceConnectionStatusChanged { .. },
+    VoiceAudioSourcesLoaded: AppEvent::VoiceAudioSourcesLoaded { .. },
+    VoiceAudioSourcesApplyFailed: AppEvent::VoiceAudioSourcesApplyFailed { .. },
+    VoiceSound: AppEvent::VoiceSound { .. },
+    CallDelete: AppEvent::CallDelete { .. },
+    TypingStart: AppEvent::TypingStart { .. },
+    CurrentUserReactionAdd: AppEvent::CurrentUserReactionAdd { .. },
+    CurrentUserReactionRemove: AppEvent::CurrentUserReactionRemove { .. },
+    MessageReactionAdd: AppEvent::MessageReactionAdd { .. },
+    MessageReactionRemove: AppEvent::MessageReactionRemove { .. },
+    MessageReactionRemoveAll: AppEvent::MessageReactionRemoveAll { .. },
+    MessageReactionRemoveEmoji: AppEvent::MessageReactionRemoveEmoji { .. },
+    MessagePinnedUpdate: AppEvent::MessagePinnedUpdate { .. },
+    ChannelPinsUpdate: AppEvent::ChannelPinsUpdate { .. },
+    PinnedMessagesLoaded: AppEvent::PinnedMessagesLoaded { .. },
+    PinnedMessagesLoadFailed: AppEvent::PinnedMessagesLoadFailed { .. },
+    CurrentUserPollVoteUpdate: AppEvent::CurrentUserPollVoteUpdate { .. },
+    ReactionUsersLoaded: AppEvent::ReactionUsersLoaded { .. },
+    ReactionUsersLoadFailed: AppEvent::ReactionUsersLoadFailed { .. },
+    UserSettingsUpdate: AppEvent::UserSettingsUpdate { .. },
+    UserNotificationSettingsUpdate: AppEvent::UserNotificationSettingsUpdate { .. },
+    UserGuildSettingsInit: AppEvent::UserGuildSettingsInit { .. },
+    UserGuildSettingsSync: AppEvent::UserGuildSettingsSync { .. },
+    UserGuildSettingsUpdate: AppEvent::UserGuildSettingsUpdate { .. },
+    GatewayError: AppEvent::GatewayError { .. },
+    CaptchaRequired: AppEvent::CaptchaRequired { .. },
+    ThreadNotificationLevelUpdate: AppEvent::ThreadNotificationLevelUpdate { .. },
+    ThreadMuteUpdate: AppEvent::ThreadMuteUpdate { .. },
+    MediaPlaybackWindowReady: AppEvent::MediaPlaybackWindowReady { .. },
+    StreamPlaybackWindowReady: AppEvent::StreamPlaybackWindowReady { .. },
+    StreamPlaybackEnded: AppEvent::StreamPlaybackEnded { .. },
+    StreamCaptureTargetsLoaded: AppEvent::StreamCaptureTargetsLoaded { .. },
+    StreamBroadcastStarted: AppEvent::StreamBroadcastStarted { .. },
+    StreamBroadcastAudioUnavailable: AppEvent::StreamBroadcastAudioUnavailable { .. },
+    StreamBroadcastStartFailed: AppEvent::StreamBroadcastStartFailed { .. },
+    StreamBroadcastEnded: AppEvent::StreamBroadcastEnded { .. },
+    AttachmentDownloadStarted: AppEvent::AttachmentDownloadStarted { .. },
+    AttachmentDownloadProgress: AppEvent::AttachmentDownloadProgress { .. },
+    AttachmentDownloadCompleted: AppEvent::AttachmentDownloadCompleted { .. },
+    AttachmentDownloadFailed: AppEvent::AttachmentDownloadFailed { .. },
+    TranslationCompleted: AppEvent::TranslationCompleted { .. },
+    TranslationFailed: AppEvent::TranslationFailed { .. },
+    UpdateAvailable: AppEvent::UpdateAvailable { .. },
+    AttachmentPreviewLoaded: AppEvent::AttachmentPreviewLoaded { .. },
+    AttachmentPreviewLoadFailed: AppEvent::AttachmentPreviewLoadFailed { .. },
+    UserProfileLoaded: AppEvent::UserProfileLoaded { .. },
+    UserProfileLoadFailed: AppEvent::UserProfileLoadFailed { .. },
+    UserProfileUpdateFailed: AppEvent::UserProfileUpdateFailed { .. },
+    UserNoteLoaded: AppEvent::UserNoteLoaded { .. },
+    RelationshipsLoaded: AppEvent::RelationshipsLoaded { .. },
+    RelationshipUpsert: AppEvent::RelationshipUpsert { .. },
+    RelationshipUpdate: AppEvent::RelationshipUpdate { .. },
+    RelationshipRemove: AppEvent::RelationshipRemove { .. },
+    ReadStateInit: AppEvent::ReadStateInit { .. },
+    ReadStateSync: AppEvent::ReadStateSync { .. },
+    MessageAck: AppEvent::MessageAck { .. },
+    FeatureReadStateAck: AppEvent::FeatureReadStateAck { .. },
+    ChannelPinsAck: AppEvent::ChannelPinsAck { .. },
+    ChannelUnreadUpdate: AppEvent::ChannelUnreadUpdate { .. },
+    GatewayResumed: AppEvent::GatewayResumed,
+    GatewayReidentified: AppEvent::GatewayReidentified,
+    GatewayClosed: AppEvent::GatewayClosed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MessageHistoryLoadTarget {
+    Latest,
+    Older { before: Id<MessageMarker> },
+    Newer { after: Id<MessageMarker> },
+    Around { message_id: Id<MessageMarker> },
+}
+
+#[cfg(test)]
+pub(crate) mod test_builders {
+    use crate::discord::{AttachmentInfo, MessageKind, MessageReferenceInfo};
+
+    use super::*;
+
+    pub(crate) type MessageCreateFixture = MessageInfo;
+
+    impl MessageCreateFixture {
+        pub(crate) fn test_fixture_default() -> Self {
+            Self {
+                channel_id: Id::new(2),
+                author_id: Id::new(99),
+                author: "neo".to_owned(),
+                message_kind: MessageKind::regular(),
+                content: Some("hello".to_owned()),
+                ..Self::default()
+            }
+        }
+
+        pub(crate) fn direct_message(
+            channel_id: Id<ChannelMarker>,
+            message_id: Id<MessageMarker>,
+        ) -> Self {
+            Self {
+                channel_id,
+                message_id,
+                ..Self::test_fixture_default()
+            }
+        }
+
+        pub(crate) fn guild_message(
+            guild_id: Id<GuildMarker>,
+            channel_id: Id<ChannelMarker>,
+            message_id: Id<MessageMarker>,
+        ) -> Self {
+            Self {
+                guild_id: Some(guild_id),
+                channel_id,
+                message_id,
+                ..Self::test_fixture_default()
+            }
+        }
+
+        pub(crate) fn with_author_id(mut self, author_id: Id<UserMarker>) -> Self {
+            self.author_id = author_id;
+            self
+        }
+
+        pub(crate) fn with_author(
+            mut self,
+            author_id: Id<UserMarker>,
+            author: impl Into<String>,
+        ) -> Self {
+            self.author_id = author_id;
+            self.author = author.into();
+            self
+        }
+
+        pub(crate) fn with_message_kind(mut self, message_kind: MessageKind) -> Self {
+            self.message_kind = message_kind;
+            self
+        }
+
+        pub(crate) fn with_reference(mut self, reference: MessageReferenceInfo) -> Self {
+            self.reference = Some(reference);
+            self
+        }
+
+        pub(crate) fn with_attachments(mut self, attachments: Vec<AttachmentInfo>) -> Self {
+            self.attachments = attachments;
+            self
+        }
+
+        pub(crate) fn with_content(mut self, content: impl Into<String>) -> Self {
+            self.content = Some(content.into());
+            self
+        }
+    }
+
+    pub(crate) fn guild_message_create_fixture() -> MessageCreateFixture {
+        MessageCreateFixture::guild_message(Id::new(1), Id::new(2), Id::new(1))
+    }
+
+    pub(crate) fn message_create_event(event: MessageCreateFixture) -> AppEvent {
+        AppEvent::MessageCreate { message: event }
+    }
+
+    use crate::discord::{
+        ChannelInfo, CustomEmojiInfo, GuildBoostTier, GuildOnboardingInfo, MemberInfo, RoleInfo,
+        ThreadMemberInfo,
+    };
+
+    // Single construction seam for `AppEvent::GuildCreate` so a new field on the
+    // variant only touches this fixture, not the ~20 test files that build the event.
+    pub(crate) struct GuildCreateFixture {
+        pub(crate) guild_id: Id<GuildMarker>,
+        pub(crate) name: String,
+        pub(crate) member_count: Option<u64>,
+        pub(crate) owner_id: Option<Id<UserMarker>>,
+        pub(crate) boost_tier: GuildBoostTier,
+        pub(crate) boost_count: u32,
+        pub(crate) verification_level: GuildVerificationLevel,
+        pub(crate) mfa_level: u64,
+        pub(crate) features: Vec<String>,
+        pub(crate) onboarding: Option<GuildOnboardingInfo>,
+        pub(crate) channels: Vec<ChannelInfo>,
+        pub(crate) thread_snapshot_complete: bool,
+        pub(crate) current_user_thread_members: Vec<ThreadMemberInfo>,
+        pub(crate) members: Vec<MemberInfo>,
+        pub(crate) presences: Vec<PresenceEventFields>,
+        pub(crate) roles: Vec<RoleInfo>,
+        pub(crate) emojis: Vec<CustomEmojiInfo>,
+    }
+
+    impl GuildCreateFixture {
+        pub(crate) fn new(guild_id: Id<GuildMarker>) -> Self {
+            Self {
+                guild_id,
+                name: "guild".to_owned(),
+                member_count: None,
+                owner_id: None,
+                boost_tier: GuildBoostTier::None,
+                boost_count: 0,
+                verification_level: GuildVerificationLevel::None,
+                mfa_level: 0,
+                features: Vec::new(),
+                onboarding: None,
+                channels: Vec::new(),
+                thread_snapshot_complete: true,
+                current_user_thread_members: Vec::new(),
+                members: Vec::new(),
+                presences: Vec::new(),
+                roles: Vec::new(),
+                emojis: Vec::new(),
+            }
+        }
+    }
+
+    pub(crate) fn guild_create_event(event: GuildCreateFixture) -> AppEvent {
+        AppEvent::GuildCreate {
+            guild_id: event.guild_id,
+            name: event.name,
+            member_count: event.member_count,
+            owner_id: event.owner_id,
+            boost_tier: event.boost_tier,
+            boost_count: event.boost_count,
+            verification_level: Some(event.verification_level),
+            mfa_level: Some(event.mfa_level),
+            features: Some(event.features),
+            onboarding: event.onboarding,
+            channels: event.channels,
+            thread_snapshot_complete: event.thread_snapshot_complete,
+            current_user_thread_members: event.current_user_thread_members,
+            members: event.members,
+            presences: event.presences,
+            roles: Some(event.roles),
+            emojis: event.emojis,
+        }
+    }
+
+    pub(crate) struct MessageHistoryLoadedFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) before: Option<Id<MessageMarker>>,
+        pub(crate) messages: Vec<MessageInfo>,
+    }
+
+    impl MessageHistoryLoadedFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                channel_id: Id::new(1),
+                before: None,
+                messages: Vec::new(),
+            }
+        }
+    }
+
+    pub(crate) fn message_history_loaded_event(f: MessageHistoryLoadedFixture) -> AppEvent {
+        AppEvent::MessageHistoryLoaded {
+            channel_id: f.channel_id,
+            before: f.before,
+            messages: f.messages,
+        }
+    }
+
+    pub(crate) fn empty_latest_message_history_loaded_event(
+        channel_id: Id<ChannelMarker>,
+    ) -> AppEvent {
+        message_history_loaded_event(MessageHistoryLoadedFixture {
+            channel_id,
+            ..MessageHistoryLoadedFixture::new()
+        })
+    }
+
+    pub(crate) struct MessageHistoryLoadFailedFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) target: MessageHistoryLoadTarget,
+        pub(crate) message: String,
+    }
+    pub(crate) fn message_history_load_failed_event(
+        f: MessageHistoryLoadFailedFixture,
+    ) -> AppEvent {
+        AppEvent::MessageHistoryLoadFailed {
+            channel_id: f.channel_id,
+            target: f.target,
+            message: f.message,
+        }
+    }
+
+    pub(crate) struct TypingStartFixture {
+        pub(crate) guild_id: Option<Id<GuildMarker>>,
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) user_id: Id<UserMarker>,
+        pub(crate) member: Option<MemberInfo>,
+    }
+
+    impl TypingStartFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                guild_id: None,
+                channel_id: Id::new(1),
+                user_id: Id::new(1),
+                member: None,
+            }
+        }
+    }
+
+    pub(crate) fn typing_start_event(f: TypingStartFixture) -> AppEvent {
+        AppEvent::TypingStart {
+            guild_id: f.guild_id,
+            channel_id: f.channel_id,
+            user_id: f.user_id,
+            member: f.member,
+        }
+    }
+
+    pub(crate) struct VoiceSpeakingUpdateFixture {
+        pub(crate) scope: VoiceScope,
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) user_id: Id<UserMarker>,
+        pub(crate) speaking: bool,
+    }
+    pub(crate) fn voice_speaking_update_event(f: VoiceSpeakingUpdateFixture) -> AppEvent {
+        AppEvent::VoiceSpeakingUpdate {
+            scope: f.scope,
+            channel_id: f.channel_id,
+            user_id: f.user_id,
+            speaking: f.speaking,
+        }
+    }
+
+    pub(crate) struct MessageHistoryAfterLoadedFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) after: Id<MessageMarker>,
+        pub(crate) messages: Vec<MessageInfo>,
+        pub(crate) has_more: bool,
+        pub(crate) mode: MessageHistoryAfterMode,
+    }
+
+    impl MessageHistoryAfterLoadedFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                channel_id: Id::new(1),
+                after: Id::new(1),
+                messages: Vec::new(),
+                has_more: false,
+                mode: MessageHistoryAfterMode::GapFill,
+            }
+        }
+    }
+
+    pub(crate) fn message_history_after_loaded_event(
+        f: MessageHistoryAfterLoadedFixture,
+    ) -> AppEvent {
+        AppEvent::MessageHistoryAfterLoaded {
+            channel_id: f.channel_id,
+            after: f.after,
+            messages: f.messages,
+            has_more: f.has_more,
+            mode: f.mode,
+        }
+    }
+
+    pub(crate) struct VoiceConnectionStatusChangedFixture {
+        pub(crate) scope: VoiceScope,
+        pub(crate) channel_id: Option<Id<ChannelMarker>>,
+        pub(crate) status: VoiceConnectionStatus,
+        pub(crate) message: Option<String>,
+    }
+
+    impl VoiceConnectionStatusChangedFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                scope: VoiceScope::Guild(Id::new(1)),
+                channel_id: None,
+                status: VoiceConnectionStatus::Connecting,
+                message: None,
+            }
+        }
+    }
+
+    pub(crate) fn voice_connection_status_changed_event(
+        f: VoiceConnectionStatusChangedFixture,
+    ) -> AppEvent {
+        AppEvent::VoiceConnectionStatusChanged {
+            scope: f.scope,
+            channel_id: f.channel_id,
+            status: f.status,
+            message: f.message,
+        }
+    }
+
+    pub(crate) struct MessageReactionAddFixture {
+        pub(crate) guild_id: Option<Id<GuildMarker>>,
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) user_id: Id<UserMarker>,
+        pub(crate) emoji: ReactionEmoji,
+    }
+
+    impl MessageReactionAddFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                guild_id: None,
+                channel_id: Id::new(1),
+                message_id: Id::new(1),
+                user_id: Id::new(1),
+                emoji: ReactionEmoji::Unicode(String::new()),
+            }
+        }
+    }
+
+    pub(crate) fn message_reaction_add_event(f: MessageReactionAddFixture) -> AppEvent {
+        AppEvent::MessageReactionAdd {
+            guild_id: f.guild_id,
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            user_id: f.user_id,
+            emoji: f.emoji,
+        }
+    }
+
+    pub(crate) struct ChannelPinsUpdateFixture {
+        pub(crate) guild_id: Option<Id<GuildMarker>>,
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) last_pin_timestamp: Option<String>,
+    }
+
+    impl ChannelPinsUpdateFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                guild_id: None,
+                channel_id: Id::new(1),
+                last_pin_timestamp: None,
+            }
+        }
+    }
+
+    pub(crate) fn channel_pins_update_event(f: ChannelPinsUpdateFixture) -> AppEvent {
+        AppEvent::ChannelPinsUpdate {
+            guild_id: f.guild_id,
+            channel_id: f.channel_id,
+            last_pin_timestamp: f.last_pin_timestamp,
+        }
+    }
+
+    pub(crate) struct UserProfileLoadFailedFixture {
+        pub(crate) user_id: Id<UserMarker>,
+        pub(crate) guild_id: Option<Id<GuildMarker>>,
+        pub(crate) message: String,
+    }
+
+    impl UserProfileLoadFailedFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                user_id: Id::new(1),
+                guild_id: None,
+                message: String::new(),
+            }
+        }
+    }
+
+    pub(crate) fn user_profile_load_failed_event(f: UserProfileLoadFailedFixture) -> AppEvent {
+        AppEvent::UserProfileLoadFailed {
+            user_id: f.user_id,
+            guild_id: f.guild_id,
+            message: f.message,
+        }
+    }
+
+    pub(crate) struct MessageAckFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) mention_count: u32,
+    }
+
+    impl MessageAckFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                channel_id: Id::new(1),
+                message_id: Id::new(1),
+                mention_count: 0,
+            }
+        }
+    }
+
+    pub(crate) fn message_ack_event(f: MessageAckFixture) -> AppEvent {
+        AppEvent::MessageAck {
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            mention_count: Some(f.mention_count),
+            flags: None,
+            last_viewed: None,
+            version: None,
+        }
+    }
+
+    pub(crate) struct ReactionUsersLoadedFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) emoji: ReactionEmoji,
+        pub(crate) users: Vec<ReactionUserInfo>,
+        pub(crate) next_after: Option<Id<UserMarker>>,
+        pub(crate) after: Option<Id<UserMarker>>,
+    }
+    pub(crate) fn reaction_users_loaded_event(f: ReactionUsersLoadedFixture) -> AppEvent {
+        AppEvent::ReactionUsersLoaded {
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            emoji: f.emoji,
+            users: f.users,
+            next_after: f.next_after,
+            after: f.after,
+        }
+    }
+
+    pub(crate) struct CurrentUserPollVoteUpdateFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) answer_ids: Vec<u8>,
+    }
+
+    impl CurrentUserPollVoteUpdateFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                channel_id: Id::new(1),
+                message_id: Id::new(1),
+                answer_ids: Vec::new(),
+            }
+        }
+    }
+
+    pub(crate) fn current_user_poll_vote_update_event(
+        f: CurrentUserPollVoteUpdateFixture,
+    ) -> AppEvent {
+        AppEvent::CurrentUserPollVoteUpdate {
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            answer_ids: f.answer_ids,
+        }
+    }
+
+    pub(crate) struct UserIdentityUpdateFixture {
+        pub(crate) user_id: Id<UserMarker>,
+        pub(crate) username: String,
+        pub(crate) global_name: Option<String>,
+        pub(crate) avatar_url: Option<String>,
+        pub(crate) is_bot: bool,
+    }
+
+    impl UserIdentityUpdateFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                user_id: Id::new(1),
+                username: String::new(),
+                global_name: None,
+                avatar_url: None,
+                is_bot: false,
+            }
+        }
+    }
+
+    pub(crate) fn user_identity_update_event(f: UserIdentityUpdateFixture) -> AppEvent {
+        AppEvent::UserIdentityUpdate {
+            user_id: f.user_id,
+            username: f.username,
+            global_name: f.global_name,
+            avatar_url: f.avatar_url,
+            is_bot: f.is_bot,
+        }
+    }
+
+    pub(crate) struct MessagePinnedUpdateFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) pinned: bool,
+    }
+
+    impl MessagePinnedUpdateFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                channel_id: Id::new(1),
+                message_id: Id::new(1),
+                pinned: false,
+            }
+        }
+    }
+
+    pub(crate) fn message_pinned_update_event(f: MessagePinnedUpdateFixture) -> AppEvent {
+        AppEvent::MessagePinnedUpdate {
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            pinned: f.pinned,
+        }
+    }
+
+    pub(crate) struct MessageHistoryAroundLoadedFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) messages: Vec<MessageInfo>,
+    }
+    pub(crate) fn message_history_around_loaded_event(
+        f: MessageHistoryAroundLoadedFixture,
+    ) -> AppEvent {
+        AppEvent::MessageHistoryAroundLoaded {
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            messages: f.messages,
+        }
+    }
+
+    pub(crate) struct CurrentUserReactionAddFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) emoji: ReactionEmoji,
+    }
+    pub(crate) fn current_user_reaction_add_event(f: CurrentUserReactionAddFixture) -> AppEvent {
+        AppEvent::CurrentUserReactionAdd {
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            emoji: f.emoji,
+        }
+    }
+
+    pub(crate) struct GuildUpdateFixture {
+        pub(crate) guild_id: Id<GuildMarker>,
+        pub(crate) name: String,
+        pub(crate) owner_id: Option<Id<UserMarker>>,
+        pub(crate) boost_tier: Option<GuildBoostTier>,
+        pub(crate) boost_count: Option<u32>,
+        pub(crate) verification_level: Option<GuildVerificationLevel>,
+        pub(crate) mfa_level: Option<u64>,
+        pub(crate) features: Option<Vec<String>>,
+        pub(crate) onboarding: Option<GuildOnboardingInfo>,
+        pub(crate) roles: Option<Vec<RoleInfo>>,
+        pub(crate) emojis: Option<Vec<CustomEmojiInfo>>,
+    }
+
+    impl GuildUpdateFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                guild_id: Id::new(1),
+                name: String::new(),
+                owner_id: None,
+                boost_tier: None,
+                boost_count: None,
+                verification_level: None,
+                mfa_level: None,
+                features: None,
+                onboarding: None,
+                roles: None,
+                emojis: None,
+            }
+        }
+    }
+
+    pub(crate) fn guild_update_event(f: GuildUpdateFixture) -> AppEvent {
+        AppEvent::GuildUpdate {
+            guild_id: f.guild_id,
+            name: f.name,
+            owner_id: f.owner_id,
+            boost_tier: f.boost_tier,
+            boost_count: f.boost_count,
+            verification_level: f.verification_level,
+            mfa_level: f.mfa_level,
+            features: f.features,
+            onboarding: f.onboarding,
+            roles: f.roles,
+            emojis: f.emojis,
+        }
+    }
+
+    pub(crate) struct MessageReactionRemoveFixture {
+        pub(crate) guild_id: Option<Id<GuildMarker>>,
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) user_id: Id<UserMarker>,
+        pub(crate) emoji: ReactionEmoji,
+    }
+
+    impl MessageReactionRemoveFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                guild_id: None,
+                channel_id: Id::new(1),
+                message_id: Id::new(1),
+                user_id: Id::new(1),
+                emoji: ReactionEmoji::Unicode(String::new()),
+            }
+        }
+    }
+
+    pub(crate) fn message_reaction_remove_event(f: MessageReactionRemoveFixture) -> AppEvent {
+        AppEvent::MessageReactionRemove {
+            guild_id: f.guild_id,
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            user_id: f.user_id,
+            emoji: f.emoji,
+        }
+    }
+
+    pub(crate) struct AttachmentDownloadStartedFixture {
+        pub(crate) id: AttachmentDownloadId,
+        pub(crate) filename: String,
+        pub(crate) total_bytes: Option<u64>,
+        pub(crate) source: DownloadAttachmentSource,
+    }
+
+    impl AttachmentDownloadStartedFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                id: AttachmentDownloadId::new(0),
+                filename: String::new(),
+                total_bytes: None,
+                source: DownloadAttachmentSource::AttachmentViewer,
+            }
+        }
+    }
+
+    pub(crate) fn attachment_download_started_event(
+        f: AttachmentDownloadStartedFixture,
+    ) -> AppEvent {
+        AppEvent::AttachmentDownloadStarted {
+            id: f.id,
+            filename: f.filename,
+            total_bytes: f.total_bytes,
+            source: f.source,
+        }
+    }
+
+    pub(crate) struct MessageReactionRemoveAllFixture {
+        pub(crate) guild_id: Option<Id<GuildMarker>>,
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+    }
+
+    impl MessageReactionRemoveAllFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                guild_id: None,
+                channel_id: Id::new(1),
+                message_id: Id::new(1),
+            }
+        }
+    }
+
+    pub(crate) fn message_reaction_remove_all_event(
+        f: MessageReactionRemoveAllFixture,
+    ) -> AppEvent {
+        AppEvent::MessageReactionRemoveAll {
+            guild_id: f.guild_id,
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+        }
+    }
+
+    pub(crate) struct MessageDeleteBulkFixture {
+        pub(crate) guild_id: Option<Id<GuildMarker>>,
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_ids: Vec<Id<MessageMarker>>,
+    }
+    pub(crate) fn message_delete_bulk_event(f: MessageDeleteBulkFixture) -> AppEvent {
+        AppEvent::MessageDeleteBulk {
+            guild_id: f.guild_id,
+            channel_id: f.channel_id,
+            message_ids: f.message_ids,
+        }
+    }
+
+    pub(crate) struct CurrentUserReactionRemoveFixture {
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) emoji: ReactionEmoji,
+    }
+    pub(crate) fn current_user_reaction_remove_event(
+        f: CurrentUserReactionRemoveFixture,
+    ) -> AppEvent {
+        AppEvent::CurrentUserReactionRemove {
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            emoji: f.emoji,
+        }
+    }
+
+    pub(crate) struct AttachmentDownloadProgressFixture {
+        pub(crate) id: AttachmentDownloadId,
+        pub(crate) downloaded_bytes: u64,
+        pub(crate) total_bytes: Option<u64>,
+    }
+    pub(crate) fn attachment_download_progress_event(
+        f: AttachmentDownloadProgressFixture,
+    ) -> AppEvent {
+        AppEvent::AttachmentDownloadProgress {
+            id: f.id,
+            downloaded_bytes: f.downloaded_bytes,
+            total_bytes: f.total_bytes,
+        }
+    }
+
+    pub(crate) struct MessageReactionRemoveEmojiFixture {
+        pub(crate) guild_id: Option<Id<GuildMarker>>,
+        pub(crate) channel_id: Id<ChannelMarker>,
+        pub(crate) message_id: Id<MessageMarker>,
+        pub(crate) emoji: ReactionEmoji,
+    }
+
+    impl MessageReactionRemoveEmojiFixture {
+        pub(crate) fn new() -> Self {
+            Self {
+                guild_id: None,
+                channel_id: Id::new(1),
+                message_id: Id::new(1),
+                emoji: ReactionEmoji::Unicode(String::new()),
+            }
+        }
+    }
+
+    pub(crate) fn message_reaction_remove_emoji_event(
+        f: MessageReactionRemoveEmojiFixture,
+    ) -> AppEvent {
+        AppEvent::MessageReactionRemoveEmoji {
+            guild_id: f.guild_id,
+            channel_id: f.channel_id,
+            message_id: f.message_id,
+            emoji: f.emoji,
+        }
+    }
+
+    pub(crate) struct AttachmentDownloadFailedFixture {
+        pub(crate) id: AttachmentDownloadId,
+        pub(crate) filename: String,
+        pub(crate) message: String,
+        pub(crate) source: DownloadAttachmentSource,
+    }
+    pub(crate) fn attachment_download_failed_event(f: AttachmentDownloadFailedFixture) -> AppEvent {
+        AppEvent::AttachmentDownloadFailed {
+            id: f.id,
+            filename: f.filename,
+            message: f.message,
+            source: f.source,
+        }
+    }
+    pub(crate) struct AttachmentDownloadCompletedFixture {
+        pub(crate) id: AttachmentDownloadId,
+        pub(crate) path: String,
+        pub(crate) source: DownloadAttachmentSource,
+    }
+    pub(crate) fn attachment_download_completed_event(
+        f: AttachmentDownloadCompletedFixture,
+    ) -> AppEvent {
+        AppEvent::AttachmentDownloadCompleted {
+            id: f.id,
+            path: f.path,
+            source: f.source,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -805,256 +1787,298 @@ pub struct SequencedAppEvent {
     pub event: AppEvent,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AppEventMetadata {
+    /// `Some` means the event mutates `DiscordState` and names the areas whose
+    /// revision must advance. Applying without advancing a revision would leave
+    /// the TUI permanently unaware of the write, so the two facts are one field
+    /// rather than a bool that can drift out of step with the areas.
+    pub(crate) snapshot_areas: Option<SnapshotAreas>,
+    pub(crate) needs_effect_delivery: bool,
+}
+
+impl AppEventMetadata {
+    const fn mutating(snapshot_areas: SnapshotAreas) -> Self {
+        Self {
+            snapshot_areas: Some(snapshot_areas),
+            needs_effect_delivery: false,
+        }
+    }
+
+    const fn mutating_effect(snapshot_areas: SnapshotAreas) -> Self {
+        Self {
+            snapshot_areas: Some(snapshot_areas),
+            needs_effect_delivery: true,
+        }
+    }
+
+    const fn effect_only() -> Self {
+        Self {
+            snapshot_areas: None,
+            needs_effect_delivery: true,
+        }
+    }
+
+    const fn inert() -> Self {
+        Self {
+            snapshot_areas: None,
+            needs_effect_delivery: false,
+        }
+    }
+}
+
+impl AppEventKind {
+    const fn metadata(self) -> AppEventMetadata {
+        match self {
+            AppEventKind::GuildCreate
+            | AppEventKind::GuildUpdate
+            | AppEventKind::GuildOnboardingUpdate
+            | AppEventKind::ChannelUpsert
+            | AppEventKind::LazyPrivateChannelUpsert
+            | AppEventKind::ChannelRecipientAdd
+            | AppEventKind::ChannelRecipientRemove
+            | AppEventKind::ArchivedThreadsLoaded
+            | AppEventKind::Ready => AppEventMetadata::mutating(SnapshotAreas::navigation()),
+
+            AppEventKind::ForumPostDataLoaded => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::navigation_and_message())
+            }
+
+            AppEventKind::MessageCreate => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::navigation_and_message())
+            }
+
+            AppEventKind::ThreadUpsert => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::navigation_and_message())
+            }
+
+            AppEventKind::MessageHistoryLoaded
+            | AppEventKind::MessageHistoryRefreshed
+            | AppEventKind::MessageHistoryAfterLoaded
+            | AppEventKind::MessageHistoryAroundLoaded
+            | AppEventKind::MessageSearchLoaded
+            | AppEventKind::ThreadPreviewLoaded
+            | AppEventKind::PinnedMessagesLoaded => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::message())
+            }
+
+            AppEventKind::MessageUpdateDispatch
+            | AppEventKind::CurrentUserReactionAdd
+            | AppEventKind::CurrentUserReactionRemove
+            | AppEventKind::MessageReactionAdd
+            | AppEventKind::MessageReactionRemove
+            | AppEventKind::MessageReactionRemoveAll
+            | AppEventKind::MessageReactionRemoveEmoji
+            | AppEventKind::MessagePinnedUpdate
+            | AppEventKind::CurrentUserPollVoteUpdate
+            | AppEventKind::MessageDelete
+            | AppEventKind::MessageDeleteBulk => {
+                AppEventMetadata::mutating(SnapshotAreas::message())
+            }
+
+            AppEventKind::ChannelPinsUpdate => {
+                AppEventMetadata::mutating(SnapshotAreas::message_and_detail())
+            }
+
+            AppEventKind::SelectedMessageChannelChanged => {
+                AppEventMetadata::mutating(SnapshotAreas::navigation_and_message())
+            }
+
+            AppEventKind::UserProfileLoaded => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::navigation_and_message())
+            }
+
+            AppEventKind::GuildDelete
+            | AppEventKind::ChannelDelete
+            | AppEventKind::ReadySnapshotComplete
+            | AppEventKind::ReadySupplementalComplete
+            | AppEventKind::GuildMemberListUpdate
+            | AppEventKind::GuildMembersChunk
+            | AppEventKind::GuildMemberAdd
+            | AppEventKind::GuildMemberUpsert
+            | AppEventKind::ThreadListSync
+            | AppEventKind::ThreadMembersUpdateDispatch
+            | AppEventKind::ThreadMemberListUpdate
+            | AppEventKind::ThreadMemberUpdate
+            | AppEventKind::RelationshipsLoaded
+            | AppEventKind::RelationshipUpdate
+            | AppEventKind::UserIdentityUpdate
+            | AppEventKind::VoiceStateUpdate
+            | AppEventKind::TypingStart
+            | AppEventKind::ReadyUserDirectory => {
+                AppEventMetadata::mutating(SnapshotAreas::navigation_and_message())
+            }
+
+            AppEventKind::RelationshipUpsert | AppEventKind::RelationshipRemove => {
+                AppEventMetadata::mutating(SnapshotAreas::all())
+            }
+
+            AppEventKind::GuildUnavailable => AppEventMetadata::inert(),
+
+            AppEventKind::GatewayReidentified => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::navigation())
+            }
+
+            AppEventKind::ArchivedThreadsLoadFailed => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::navigation())
+            }
+
+            AppEventKind::SelectedGuildChanged
+            | AppEventKind::GuildRolesUpdate
+            | AppEventKind::GuildRoleUpsert
+            | AppEventKind::GuildRoleDelete
+            | AppEventKind::GuildEmojisUpdate
+            | AppEventKind::GuildMemberRemove
+            | AppEventKind::PresenceUpdate
+            | AppEventKind::VoiceSpeakingUpdate
+            | AppEventKind::CallDelete
+            | AppEventKind::UserSettingsUpdate
+            | AppEventKind::UserNotificationSettingsUpdate
+            | AppEventKind::UserNoteLoaded
+            | AppEventKind::CurrentUserVerification
+            | AppEventKind::UserGuildSettingsInit
+            | AppEventKind::UserGuildSettingsSync
+            | AppEventKind::UserGuildSettingsUpdate => {
+                AppEventMetadata::mutating(SnapshotAreas::navigation())
+            }
+
+            AppEventKind::ReadStateInit
+            | AppEventKind::ReadStateSync
+            | AppEventKind::MessageAck
+            | AppEventKind::FeatureReadStateAck
+            | AppEventKind::ChannelPinsAck
+            | AppEventKind::ChannelUnreadUpdate => {
+                AppEventMetadata::mutating(SnapshotAreas::navigation_and_detail())
+            }
+
+            AppEventKind::GatewayError
+            | AppEventKind::CaptchaRequired
+            | AppEventKind::MessageSendFailed
+            | AppEventKind::MessageSendRateLimited
+            | AppEventKind::MessageSendCooldownStarted
+            | AppEventKind::GatewayDispatchReceived
+            | AppEventKind::SignedOut
+            | AppEventKind::MediaPlaybackWindowReady
+            | AppEventKind::StreamPlaybackWindowReady
+            | AppEventKind::StreamPlaybackEnded
+            | AppEventKind::StreamCaptureTargetsLoaded
+            | AppEventKind::VoiceAudioSourcesLoaded
+            | AppEventKind::VoiceAudioSourcesApplyFailed
+            | AppEventKind::StreamBroadcastStarted
+            | AppEventKind::StreamBroadcastAudioUnavailable
+            | AppEventKind::StreamBroadcastStartFailed
+            | AppEventKind::StreamBroadcastEnded
+            | AppEventKind::ApplicationCommandsLoaded
+            | AppEventKind::ApplicationCommandIndexUpdated
+            | AppEventKind::InteractionSucceeded
+            | AppEventKind::InteractionFailed
+            | AppEventKind::ApplicationCommandAutocompleteResponse
+            | AppEventKind::AttachmentDownloadStarted
+            | AppEventKind::AttachmentDownloadProgress
+            | AppEventKind::AttachmentDownloadCompleted
+            | AppEventKind::AttachmentDownloadFailed
+            | AppEventKind::TranslationCompleted
+            | AppEventKind::TranslationFailed
+            | AppEventKind::UpdateAvailable
+            | AppEventKind::ReactionUsersLoaded
+            | AppEventKind::ReactionUsersLoadFailed
+            | AppEventKind::AttachmentPreviewLoaded
+            | AppEventKind::AttachmentPreviewLoadFailed
+            | AppEventKind::ThreadPreviewLoadFailed
+            | AppEventKind::ForumPostDataLoadFailed
+            | AppEventKind::MessageSearchLoadFailed
+            | AppEventKind::MessageHistoryLoadFailed
+            | AppEventKind::InboxMentionsLoaded
+            | AppEventKind::InboxMentionsLoadFailed
+            | AppEventKind::InboxRecentMentionDeleted
+            | AppEventKind::InboxRecentMentionDeleteFailed
+            | AppEventKind::InboxChannelMessagesLoaded
+            | AppEventKind::InboxChannelMessagesLoadFailed
+            | AppEventKind::PinnedMessagesLoadFailed
+            | AppEventKind::UserProfileLoadFailed
+            | AppEventKind::UserProfileUpdateFailed
+            | AppEventKind::VoiceConnectionStatusChanged
+            | AppEventKind::VoiceSound
+            | AppEventKind::RichPresenceDetected
+            | AppEventKind::RichPresenceWarning
+            | AppEventKind::GatewayResumed
+            | AppEventKind::GatewayClosed => AppEventMetadata::effect_only(),
+
+            AppEventKind::StreamCreate
+            | AppEventKind::StreamUpdate
+            | AppEventKind::StreamDelete => AppEventMetadata::mutating(SnapshotAreas::navigation()),
+
+            AppEventKind::VoiceServerUpdate | AppEventKind::StreamServerUpdate => {
+                AppEventMetadata::inert()
+            }
+
+            // The current user's Nitro tier is stored in the session (part of
+            // the navigation snapshot area) so the upload-limit check can read
+            // it, and it still needs effect delivery so the TUI can update
+            // Nitro-gated UI such as the emoji picker.
+            AppEventKind::CurrentUserCapabilities => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::navigation())
+            }
+
+            AppEventKind::ThreadNotificationLevelUpdate | AppEventKind::ThreadMuteUpdate => {
+                AppEventMetadata::mutating(SnapshotAreas::navigation())
+            }
+        }
+    }
+}
+
 impl AppEvent {
-    pub fn mutates_discord_state(&self) -> bool {
-        !matches!(
-            self,
-            AppEvent::GatewayError { .. }
-                | AppEvent::CurrentUserCapabilities { .. }
-                | AppEvent::AttachmentDownloadCompleted { .. }
-                | AppEvent::UpdateAvailable { .. }
-                | AppEvent::ReactionUsersLoaded { .. }
-                | AppEvent::AttachmentPreviewLoaded { .. }
-                | AppEvent::AttachmentPreviewLoadFailed { .. }
-                | AppEvent::ThreadPreviewLoadFailed { .. }
-                | AppEvent::ForumPostsLoadFailed { .. }
-                | AppEvent::MessageHistoryLoadFailed { .. }
-                | AppEvent::PinnedMessagesLoadFailed { .. }
-                | AppEvent::UserProfileLoadFailed { .. }
-                | AppEvent::ActivateChannel { .. }
-                | AppEvent::GatewayClosed
-        )
+    pub(crate) fn metadata(&self) -> AppEventMetadata {
+        match self {
+            AppEvent::ChannelUpsert(channel) if channel_upsert_needs_effect_delivery(channel) => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::navigation())
+            }
+            AppEvent::ThreadUpsert { created: true, .. } => {
+                AppEventMetadata::mutating_effect(SnapshotAreas::all())
+            }
+            _ => self.kind().metadata(),
+        }
     }
 
     pub fn needs_effect_delivery(&self) -> bool {
-        match self {
-            AppEvent::ChannelUpsert(channel) => channel_upsert_needs_effect_delivery(channel),
-            AppEvent::MessageCreate { .. }
-            | AppEvent::MessageHistoryLoaded { .. }
-            | AppEvent::MessageHistoryLoadFailed { .. }
-            | AppEvent::ThreadPreviewLoaded { .. }
-            | AppEvent::ThreadPreviewLoadFailed { .. }
-            | AppEvent::ForumPostsLoaded { .. }
-            | AppEvent::ForumPostsLoadFailed { .. }
-            | AppEvent::PinnedMessagesLoaded { .. }
-            | AppEvent::PinnedMessagesLoadFailed { .. }
-            | AppEvent::ReactionUsersLoaded { .. }
-            | AppEvent::GatewayError { .. }
-            | AppEvent::CurrentUserCapabilities { .. }
-            | AppEvent::AttachmentDownloadCompleted { .. }
-            | AppEvent::UpdateAvailable { .. }
-            | AppEvent::ActivateChannel { .. }
-            | AppEvent::AttachmentPreviewLoaded { .. }
-            | AppEvent::AttachmentPreviewLoadFailed { .. }
-            | AppEvent::UserProfileLoadFailed { .. }
-            | AppEvent::GatewayClosed => true,
-            _ => false,
-        }
+        self.metadata().needs_effect_delivery
+    }
+
+    pub(crate) fn snapshot_areas(&self) -> Option<SnapshotAreas> {
+        self.metadata().snapshot_areas
     }
 }
 
 fn channel_upsert_needs_effect_delivery(channel: &ChannelInfo) -> bool {
-    channel.parent_id.is_some()
-        && matches!(
-            channel.kind.as_str(),
-            "thread" | "GuildPublicThread" | "GuildPrivateThread" | "GuildNewsThread"
-        )
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum FriendStatus {
-    None,
-    Friend,
-    Blocked,
-    IncomingRequest,
-    OutgoingRequest,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RelationshipInfo {
-    pub user_id: Id<UserMarker>,
-    pub status: FriendStatus,
-    /// Friend nickname set by the current user. This is distinct from guild
-    /// nicknames and only applies to 1:1 friendships / DMs.
-    pub nickname: Option<String>,
-    /// Best available non-nickname label from the relationship payload,
-    /// usually `global_name` and otherwise the username.
-    pub display_name: Option<String>,
-    pub username: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MutualGuildInfo {
-    pub guild_id: Id<GuildMarker>,
-    pub nick: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UserProfileInfo {
-    pub user_id: Id<UserMarker>,
-    pub username: String,
-    pub global_name: Option<String>,
-    pub guild_nick: Option<String>,
-    pub role_ids: Vec<Id<RoleMarker>>,
-    pub avatar_url: Option<String>,
-    pub bio: Option<String>,
-    pub pronouns: Option<String>,
-    pub mutual_guilds: Vec<MutualGuildInfo>,
-    pub mutual_friends_count: u32,
-    pub friend_status: FriendStatus,
-    pub note: Option<String>,
-}
-
-impl UserProfileInfo {
-    pub fn display_name(&self) -> &str {
-        self.guild_nick
-            .as_deref()
-            .or(self.global_name.as_deref())
-            .unwrap_or(&self.username)
-    }
-}
-
-impl AttachmentInfo {
-    pub fn preferred_url(&self) -> Option<&str> {
-        if self.url.is_empty() {
-            (!self.proxy_url.is_empty()).then_some(self.proxy_url.as_str())
-        } else {
-            Some(self.url.as_str())
-        }
-    }
-
-    pub fn is_image(&self) -> bool {
-        if let Some(content_type) = self.content_type.as_deref() {
-            return content_type.starts_with("image/");
-        }
-
-        filename_has_extension(
-            &self.filename,
-            &["avif", "gif", "jpeg", "jpg", "png", "webp"],
-        )
-    }
-
-    pub fn is_video(&self) -> bool {
-        if let Some(content_type) = self.content_type.as_deref() {
-            return content_type.starts_with("video/");
-        }
-
-        filename_has_extension(&self.filename, &["m4v", "mov", "mp4", "webm"])
-    }
-
-    pub fn inline_preview_url(&self) -> Option<&str> {
-        self.is_image().then(|| self.preferred_url()).flatten()
-    }
-
-    pub fn inline_preview_info(&self) -> Option<InlinePreviewInfo<'_>> {
-        Some(InlinePreviewInfo {
-            url: self.inline_preview_url()?,
-            proxy_url: (!self.proxy_url.is_empty()).then_some(self.proxy_url.as_str()),
-            filename: self.filename.as_str(),
-            width: self.width,
-            height: self.height,
-            accent_color: None,
-        })
-    }
-}
-
-impl EmbedInfo {
-    pub fn inline_preview_info(&self) -> Option<InlinePreviewInfo<'_>> {
-        if let Some(url) = self.thumbnail_url.as_deref() {
-            return Some(InlinePreviewInfo {
-                url,
-                proxy_url: self.thumbnail_proxy_url.as_deref(),
-                filename: "embed-thumbnail",
-                width: self.thumbnail_width,
-                height: self.thumbnail_height,
-                accent_color: Some(self.color.unwrap_or(0xff0000)),
-            });
-        }
-
-        self.image_url.as_deref().map(|url| InlinePreviewInfo {
-            url,
-            proxy_url: self.image_proxy_url.as_deref(),
-            filename: "embed-image",
-            width: self.image_width,
-            height: self.image_height,
-            accent_color: Some(self.color.unwrap_or(0xff0000)),
-        })
-    }
-}
-
-fn filename_has_extension(filename: &str, extensions: &[&str]) -> bool {
-    filename.rsplit_once('.').is_some_and(|(_, extension)| {
-        extensions
-            .iter()
-            .any(|value| extension.eq_ignore_ascii_case(value))
-    })
-}
-
-#[cfg(test)]
-fn poll_result_info_from_fields<'a>(
-    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Option<PollInfo> {
-    let mut question = None;
-    let mut winner_id = None;
-    let mut winner_text = None;
-    let mut winner_votes = None;
-    let mut total_votes = None;
-    for (name, value) in fields {
-        match name {
-            "poll_question_text" => question = Some(value.to_owned()),
-            "victor_answer_id" => winner_id = value.parse::<u8>().ok(),
-            "victor_answer_text" => winner_text = Some(value.to_owned()),
-            "victor_answer_votes" => winner_votes = value.parse::<u64>().ok(),
-            "total_votes" => total_votes = value.parse::<u64>().ok(),
-            _ => {}
-        }
-    }
-
-    let question = question.unwrap_or_else(|| "Poll results".to_owned());
-    let answers = winner_text
-        .map(|text| {
-            vec![PollAnswerInfo {
-                answer_id: winner_id.unwrap_or(1),
-                text,
-                vote_count: winner_votes,
-                me_voted: false,
-            }]
-        })
-        .unwrap_or_default();
-
-    Some(PollInfo {
-        question,
-        answers,
-        allow_multiselect: false,
-        results_finalized: Some(true),
-        total_votes,
-    })
-}
-
-pub(crate) fn default_avatar_url(user_id: Id<UserMarker>, discriminator: u16) -> String {
-    let index = if discriminator == 0 {
-        (user_id.get() >> 22) % 6
-    } else {
-        u64::from(discriminator % 5)
-    };
-
-    format!("https://cdn.discordapp.com/embed/avatars/{index}.png")
+    channel.parent_id.is_some() && is_thread_kind(&channel.kind)
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::discord::{AttachmentInfo, AttachmentMediaType};
+
     use super::*;
 
     #[test]
     fn attachment_media_classification_controls_inline_preview() {
         let video = attachment_info("clip.mp4", Some("video/mp4"));
-        assert!(!video.is_image());
-        assert!(video.is_video());
+        assert!(video.media_type() == Some(AttachmentMediaType::Video));
         assert_eq!(video.inline_preview_url(), None);
+        assert_eq!(
+            video.inline_preview_info().map(|info| (
+                info.url,
+                info.proxy_url,
+                info.proxy_preview_only,
+            )),
+            Some((
+                "https://media.discordapp.net/clip.mp4",
+                Some("https://media.discordapp.net/clip.mp4"),
+                true,
+            ))
+        );
 
         let image = attachment_info("cat.png", Some("image/png"));
-        assert!(image.is_image());
-        assert!(!image.is_video());
+        assert!(image.media_type() == Some(AttachmentMediaType::Image));
         assert_eq!(
             image.inline_preview_url(),
             Some("https://cdn.discordapp.com/cat.png")
@@ -1064,49 +2088,119 @@ mod tests {
             Some("https://media.discordapp.net/cat.png")
         );
 
-        assert!(attachment_info("CAT.PNG", None).is_image());
-        assert!(attachment_info("CLIP.MP4", None).is_video());
+        assert!(attachment_info("CAT.PNG", None).media_type() == Some(AttachmentMediaType::Image));
+        assert!(attachment_info("CLIP.MP4", None).media_type() == Some(AttachmentMediaType::Video));
+        assert!(
+            attachment_info("MUSIC.MP3", None).media_type() == Some(AttachmentMediaType::Audio)
+        );
     }
 
     #[test]
-    fn poll_result_embed_fields_map_to_poll_summary() {
-        let poll = poll_result_info_from_fields([
-            ("poll_question_text", "오늘 뭐 먹지?"),
-            ("victor_answer_id", "1"),
-            ("victor_answer_text", "김치찌개"),
-            ("victor_answer_votes", "5"),
-            ("total_votes", "7"),
-        ])
-        .expect("poll result fields should map");
+    fn event_metadata_routes_each_delivery_category() {
+        let cases = [
+            (
+                "mutating, snapshot only",
+                AppEvent::MessageDeleteBulk {
+                    guild_id: Some(Id::new(1)),
+                    channel_id: Id::new(10),
+                    message_ids: vec![Id::new(20), Id::new(30)],
+                },
+                Some(SnapshotAreas::message()),
+                false,
+            ),
+            (
+                "mutating, also delivered as an effect",
+                AppEvent::CurrentUserCapabilities {
+                    premium_tier: PremiumTier::Nitro,
+                },
+                Some(SnapshotAreas::navigation()),
+                true,
+            ),
+            ("effect only", AppEvent::GatewayClosed, None, true),
+            (
+                "inert",
+                AppEvent::GuildUnavailable {
+                    guild_id: Id::new(1),
+                },
+                None,
+                false,
+            ),
+            (
+                "typing updates shared member and message identity",
+                AppEvent::TypingStart {
+                    guild_id: Some(Id::new(1)),
+                    channel_id: Id::new(10),
+                    user_id: Id::new(20),
+                    member: None,
+                },
+                Some(SnapshotAreas::navigation_and_message()),
+                false,
+            ),
+            (
+                "ready user directory joins guild and message identity",
+                AppEvent::ReadyUserDirectory {
+                    users: vec![ChannelRecipientInfo::test(Id::new(20), "Ready User")],
+                },
+                Some(SnapshotAreas::navigation_and_message()),
+                false,
+            ),
+            (
+                "archived pages update navigation state",
+                AppEvent::ArchivedThreadsLoaded {
+                    guild_id: Id::new(1),
+                    channel_id: Id::new(10),
+                    before: None,
+                    page: ArchivedThreadsPage {
+                        threads: Vec::new(),
+                        members: Vec::new(),
+                        has_more: false,
+                        next_before: None,
+                        extra_fields: BTreeMap::new(),
+                    },
+                },
+                Some(SnapshotAreas::navigation()),
+                false,
+            ),
+            (
+                "archived page failures update state and notify the UI",
+                AppEvent::ArchivedThreadsLoadFailed {
+                    guild_id: Id::new(1),
+                    channel_id: Id::new(10),
+                    before: None,
+                    message: "temporary failure".to_owned(),
+                },
+                Some(SnapshotAreas::navigation()),
+                true,
+            ),
+            (
+                "current-user thread creation can acknowledge its parent",
+                AppEvent::ThreadUpsert {
+                    thread: ThreadGatewayInfo {
+                        channel: ChannelInfo::test(Id::new(10), "GuildPublicThread"),
+                        current_user_member: None,
+                    },
+                    created: true,
+                },
+                Some(SnapshotAreas::all()),
+                true,
+            ),
+        ];
 
-        assert_eq!(poll.question, "오늘 뭐 먹지?");
-        assert_eq!(poll.total_votes, Some(7));
-        assert_eq!(poll.results_finalized, Some(true));
-        assert_eq!(poll.answers[0].text, "김치찌개");
-        assert_eq!(poll.answers[0].vote_count, Some(5));
-    }
-
-    #[test]
-    fn current_user_capabilities_are_delivered_as_ui_effect_only() {
-        let event = AppEvent::CurrentUserCapabilities {
-            can_use_animated_custom_emojis: true,
-        };
-
-        assert!(!event.mutates_discord_state());
-        assert!(event.needs_effect_delivery());
+        for (label, event, expected_areas, expected_effect) in cases {
+            assert_eq!(event.snapshot_areas(), expected_areas, "{label}");
+            assert_eq!(event.needs_effect_delivery(), expected_effect, "{label}");
+        }
     }
 
     fn attachment_info(filename: &str, content_type: Option<&str>) -> AttachmentInfo {
         AttachmentInfo {
-            id: Id::new(1),
-            filename: filename.to_owned(),
             url: format!("https://cdn.discordapp.com/{filename}"),
             proxy_url: format!("https://media.discordapp.net/{filename}"),
             content_type: content_type.map(str::to_owned),
             size: 1024,
             width: Some(640),
             height: Some(480),
-            description: None,
+            ..AttachmentInfo::test(Id::new(1), filename)
         }
     }
 }

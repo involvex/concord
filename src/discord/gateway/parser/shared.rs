@@ -1,46 +1,39 @@
 use serde_json::Value;
 
-use crate::discord::{
-    PresenceStatus,
-    events::default_avatar_url,
-    ids::{Id, marker::UserMarker},
-};
+use crate::discord::{PresenceStatus, ids::Id};
 
 pub(super) use crate::discord::display_name::{
     display_name_from_parts, display_name_from_parts_or_unknown,
 };
+pub(super) use crate::discord::json::extra_fields;
 
-pub(super) fn raw_user_avatar_url(user_id: Id<UserMarker>, user: &Value) -> Option<String> {
-    let avatar = user
-        .get("avatar")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty());
-    Some(match avatar {
-        Some(hash) => {
-            let extension = if hash.starts_with("a_") { "gif" } else { "png" };
-            format!("https://cdn.discordapp.com/avatars/{user_id}/{hash}.{extension}")
+pub(super) fn parse_status(value: &Value) -> Option<PresenceStatus> {
+    let status = value.get("status").and_then(Value::as_str)?;
+    Some(match status {
+        "online" if is_mobile_only_client_status(value.get("client_status")) => {
+            PresenceStatus::OnlineMobile
         }
-        None => default_avatar_url(user_id, raw_discriminator(user).unwrap_or(0)),
-    })
-}
-
-fn raw_discriminator(user: &Value) -> Option<u16> {
-    user.get("discriminator").and_then(|value| {
-        value
-            .as_str()
-            .and_then(|value| value.parse::<u16>().ok())
-            .or_else(|| value.as_u64().and_then(|value| u16::try_from(value).ok()))
-    })
-}
-
-pub(super) fn parse_status(value: &str) -> PresenceStatus {
-    match value {
         "online" => PresenceStatus::Online,
         "idle" => PresenceStatus::Idle,
         "dnd" => PresenceStatus::DoNotDisturb,
         "offline" | "invisible" => PresenceStatus::Offline,
         _ => PresenceStatus::Unknown,
-    }
+    })
+}
+
+fn is_mobile_only_client_status(client_status: Option<&Value>) -> bool {
+    let Some(client_status) = client_status.and_then(Value::as_object) else {
+        return false;
+    };
+    let active = |key: &str| {
+        client_status
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|status| !matches!(status, "offline" | "invisible"))
+    };
+    client_status.get("mobile").and_then(Value::as_str) == Some("online")
+        && !active("desktop")
+        && !active("web")
 }
 
 pub(super) fn parse_id<M>(value: &Value) -> Option<Id<M>> {
@@ -49,4 +42,28 @@ pub(super) fn parse_id<M>(value: &Value) -> Option<Id<M>> {
         .and_then(|value| value.parse::<u64>().ok())
         .or_else(|| value.as_u64())
         .and_then(Id::new_checked)
+}
+
+pub(super) fn parse_id_array<M>(value: Option<&Value>) -> Vec<Id<M>> {
+    value
+        .and_then(Value::as_array)
+        .map(|values| values.iter().filter_map(parse_id::<M>).collect())
+        .unwrap_or_default()
+}
+
+pub(super) fn parse_mute_config(value: &Value) -> (Option<String>, Option<i64>) {
+    let config = value.get("mute_config");
+    let end_time = config
+        .and_then(|config| config.get("end_time"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let selected_time_window = config
+        .and_then(|config| config.get("selected_time_window"))
+        .and_then(Value::as_i64);
+    (end_time, selected_time_window)
+}
+
+pub(super) fn parse_nonnegative_i64(value: &Value) -> Option<i64> {
+    value.as_u64().and_then(|value| i64::try_from(value).ok())
 }

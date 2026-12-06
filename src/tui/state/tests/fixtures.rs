@@ -1,48 +1,290 @@
+use std::collections::BTreeMap;
+
 use crate::discord::ids::{
     Id,
-    marker::{ChannelMarker, GuildMarker, UserMarker},
+    marker::{ChannelMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker},
 };
 
-use super::super::{ActiveGuildScope, DashboardState, MessageState};
+use super::super::{ActiveGuildScope, DashboardState};
+pub(super) use crate::discord::test_builders::{
+    GuildCreateFixture, GuildUpdateFixture, MessageCreateFixture, MessageHistoryLoadedFixture,
+    guild_message_create_fixture, guild_update_event, message_create_event,
+    message_history_loaded_event,
+};
 use crate::discord::{
-    AppEvent, AttachmentInfo, ChannelInfo, CustomEmojiInfo, EmbedInfo, GuildFolder, MemberInfo,
-    MessageInfo, MessageKind, MessageReferenceInfo, MessageSnapshotInfo, PermissionOverwriteInfo,
-    PermissionOverwriteKind, PollAnswerInfo, PollInfo, PresenceStatus, ReactionEmoji, ReactionInfo,
-    RoleInfo,
+    AppEvent, AttachmentInfo, ChannelInfo, CustomEmojiInfo, EmbedInfo, GuildFolder,
+    GuildMemberListItem, GuildMemberListOperation, GuildMemberListUpdateInfo, GuildOnboardingInfo,
+    MemberInfo, MessageInfo, MessageKind, MessageReferenceInfo, MessageSnapshotInfo, MessageState,
+    PermissionOverwriteInfo, PermissionOverwriteKind, PollAnswerInfo, PollInfo,
+    PresenceEventFields, PresenceStatus, ReactionEmoji, ReactionInfo, ReadStateInfo, RoleInfo,
+    ThreadMetadataInfo, VoiceStateInfo,
 };
 
 pub(super) const PERM_ADD_REACTIONS: u64 = 0x0000_0000_0000_0040;
+pub(super) const PERM_MANAGE_CHANNELS: u64 = 0x0000_0000_0000_0010;
+pub(super) const PERM_STREAM: u64 = 0x0000_0000_0000_0200;
 pub(super) const PERM_VIEW_CHANNEL: u64 = 0x0000_0000_0000_0400;
+pub(super) const PERM_SEND_MESSAGES: u64 = 0x0000_0000_0000_0800;
+pub(super) const PERM_SEND_TTS_MESSAGES: u64 = 0x0000_0000_0000_1000;
 pub(super) const PERM_MANAGE_MESSAGES: u64 = 0x0000_0000_0000_2000;
+pub(super) const PERM_ATTACH_FILES: u64 = 0x0000_0000_0000_8000;
 pub(super) const PERM_READ_MESSAGE_HISTORY: u64 = 0x0000_0000_0001_0000;
+pub(super) const PERM_USE_EXTERNAL_EMOJIS: u64 = 0x0000_0000_0004_0000;
+pub(super) const PERM_USE_APPLICATION_COMMANDS: u64 = 0x0000_0000_8000_0000;
+pub(super) const PERM_SEND_MESSAGES_IN_THREADS: u64 = 0x0000_0040_0000_0000;
 pub(super) const PERM_PIN_MESSAGES: u64 = 0x0008_0000_0000_0000;
+pub(super) const PERM_CONNECT: u64 = 0x0000_0000_0010_0000;
+
+pub(super) fn apply_incomplete_community_onboarding(
+    state: &mut DashboardState,
+    guild_id: Id<GuildMarker>,
+    user_id: Id<UserMarker>,
+) {
+    const MEMBER_FLAG_STARTED_ONBOARDING: u64 = 1 << 3;
+
+    state.push_event(AppEvent::Ready {
+        user: "me".to_owned(),
+        user_id: Some(user_id),
+    });
+    let mut member = member_with_username(user_id, "me", "me");
+    member.flags = Some(MEMBER_FLAG_STARTED_ONBOARDING);
+    member.pending = Some(false);
+    state.push_event(AppEvent::GuildMemberUpsert { guild_id, member });
+    state.push_event(guild_update_event(GuildUpdateFixture {
+        guild_id,
+        name: "guild".to_owned(),
+        owner_id: Some(Id::new(u64::MAX - 1)),
+        features: Some(vec!["COMMUNITY".to_owned()]),
+        onboarding: Some(GuildOnboardingInfo {
+            guild_id,
+            enabled: Some(true),
+            mode: None,
+            default_channel_ids: Vec::new(),
+            raw: std::sync::Arc::new(serde_json::Value::Null),
+        }),
+        ..GuildUpdateFixture::new()
+    }));
+}
+
+pub(super) fn channel_info(
+    channel_id: Id<ChannelMarker>,
+    kind: impl Into<String>,
+    permission_overwrites: Vec<PermissionOverwriteInfo>,
+) -> ChannelInfo {
+    ChannelInfo {
+        permission_overwrites,
+        ..ChannelInfo::test(channel_id, kind)
+    }
+}
+
+pub(super) fn text_channel_info(
+    guild_id: Id<GuildMarker>,
+    channel_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+) -> ChannelInfo {
+    ChannelInfo {
+        guild_id: Some(guild_id),
+        name: name.into(),
+        ..channel_info(channel_id, "GuildText", Vec::new())
+    }
+}
+
+pub(super) fn positioned_text_channel_info(
+    guild_id: Id<GuildMarker>,
+    channel_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+    position: i32,
+) -> ChannelInfo {
+    ChannelInfo {
+        kind: "text".to_owned(),
+        position: Some(position),
+        ..text_channel_info(guild_id, channel_id, name)
+    }
+}
+
+pub(super) fn category_channel_info(
+    guild_id: Id<GuildMarker>,
+    channel_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+    position: i32,
+) -> ChannelInfo {
+    ChannelInfo {
+        kind: "category".to_owned(),
+        position: Some(position),
+        ..text_channel_info(guild_id, channel_id, name)
+    }
+}
+
+pub(super) fn child_text_channel_info(
+    guild_id: Id<GuildMarker>,
+    channel_id: Id<ChannelMarker>,
+    parent_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+    position: i32,
+) -> ChannelInfo {
+    ChannelInfo {
+        parent_id: Some(parent_id),
+        owner_id: None,
+        ..positioned_text_channel_info(guild_id, channel_id, name, position)
+    }
+}
+
+pub(super) fn thread_channel_info(
+    guild_id: Id<GuildMarker>,
+    parent_id: Id<ChannelMarker>,
+    thread_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+) -> ChannelInfo {
+    ChannelInfo {
+        parent_id: Some(parent_id),
+        owner_id: None,
+        name: name.into(),
+        kind: "thread".to_owned(),
+        thread_metadata: Some(ThreadMetadataInfo::test(false, false)),
+        ..text_channel_info(guild_id, thread_id, "")
+    }
+}
+
+pub(super) fn dm_channel_info(
+    channel_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+) -> ChannelInfo {
+    ChannelInfo {
+        name: name.into(),
+        kind: "dm".to_owned(),
+        ..channel_info(channel_id, "dm", Vec::new())
+    }
+}
+
+pub(super) fn voice_channel_info(
+    guild_id: Id<GuildMarker>,
+    channel_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+) -> ChannelInfo {
+    ChannelInfo {
+        kind: "GuildVoice".to_owned(),
+        position: Some(0),
+        ..text_channel_info(guild_id, channel_id, name)
+    }
+}
+
+pub(super) fn member_info(user_id: Id<UserMarker>, display_name: impl Into<String>) -> MemberInfo {
+    MemberInfo::test(user_id, display_name)
+}
+
+pub(super) fn member_with_username(
+    user_id: Id<UserMarker>,
+    display_name: impl Into<String>,
+    username: impl Into<String>,
+) -> MemberInfo {
+    MemberInfo {
+        username: Some(username.into()),
+        ..member_info(user_id, display_name)
+    }
+}
+
+pub(super) fn member_with_roles(
+    user_id: Id<UserMarker>,
+    display_name: impl Into<String>,
+    role_ids: Vec<Id<RoleMarker>>,
+) -> MemberInfo {
+    MemberInfo {
+        role_ids,
+        ..member_info(user_id, display_name)
+    }
+}
+
+pub(super) fn guild_member_list_event(
+    guild_id: Id<GuildMarker>,
+    items: Vec<GuildMemberListItem>,
+) -> AppEvent {
+    AppEvent::GuildMemberListUpdate {
+        update: GuildMemberListUpdateInfo {
+            guild_id,
+            list_id: Some("everyone".to_owned()),
+            member_count: None,
+            online_count: None,
+            groups: Vec::new(),
+            ops: vec![GuildMemberListOperation::Sync {
+                range: (0, 99),
+                items,
+            }],
+            extra_fields: BTreeMap::new(),
+        },
+    }
+}
+
+pub(super) fn role_info(
+    role_id: Id<RoleMarker>,
+    name: impl Into<String>,
+    permissions: u64,
+) -> RoleInfo {
+    RoleInfo {
+        permissions,
+        ..RoleInfo::test(role_id, name)
+    }
+}
+
+pub(super) fn voice_state(
+    guild_id: Id<GuildMarker>,
+    channel_id: Option<Id<ChannelMarker>>,
+    user_id: Id<UserMarker>,
+) -> VoiceStateInfo {
+    VoiceStateInfo::test(guild_id, channel_id, user_id)
+}
+
+pub(super) fn read_state_info(
+    channel_id: Id<ChannelMarker>,
+    last_acked_message_id: Option<Id<MessageMarker>>,
+    mention_count: u32,
+) -> ReadStateInfo {
+    ReadStateInfo {
+        last_acked_message_id,
+        mention_count,
+        ..ReadStateInfo::test(channel_id)
+    }
+}
+
+pub(super) fn guild_create_event(
+    guild_id: Id<GuildMarker>,
+    name: impl Into<String>,
+    channels: Vec<ChannelInfo>,
+) -> AppEvent {
+    crate::discord::test_builders::guild_create_event(GuildCreateFixture {
+        name: name.into(),
+        channels,
+        ..GuildCreateFixture::new(guild_id)
+    })
+}
+
+pub(super) fn latest_history_loaded(
+    channel_id: Id<ChannelMarker>,
+    messages: Vec<MessageInfo>,
+) -> AppEvent {
+    message_history_loaded_event(MessageHistoryLoadedFixture {
+        channel_id,
+        messages,
+        ..MessageHistoryLoadedFixture::new()
+    })
+}
 
 /// Build a guild with a single channel where @everyone keeps
 /// VIEW_CHANNEL but loses SEND_MESSAGES. This is an announcement-style
 /// read-only channel that the user can read but not post in.
 pub(super) fn state_with_read_only_channel() -> DashboardState {
-    guild_state_with_overwrites(vec![PermissionOverwriteInfo {
-        id: 1,
-        kind: PermissionOverwriteKind::Role,
-        allow: 0,
-        deny: 0x800,
-    }])
+    guild_state_with_overwrites(
+        vec![PermissionOverwriteInfo {
+            deny: 0x800,
+            ..PermissionOverwriteInfo::test(1, PermissionOverwriteKind::Role)
+        }],
+        Some(Id::new(1)),
+    )
 }
 
-/// Build a guild with a single hidden channel to verify visibility stats.
-pub(super) fn state_with_view_denied_channel() -> DashboardState {
-    guild_state_with_overwrites(vec![PermissionOverwriteInfo {
-        id: 1,
-        kind: PermissionOverwriteKind::Role,
-        allow: 0,
-        deny: 0x400,
-    }])
-}
-
-/// Build a guild with a single channel where @everyone has VIEW + SEND
-/// (no overwrites), so the composer should open and submit normally.
+/// Build a guild with a single channel where @everyone has the standard
+/// message and attachment permissions used by composer tests.
 pub(super) fn state_with_writable_channel() -> DashboardState {
-    guild_state_with_overwrites(Vec::new())
+    guild_state_with_overwrites(Vec::new(), Some(Id::new(1)))
 }
 
 pub(super) fn state_with_other_user_message_permissions(
@@ -73,59 +315,28 @@ fn state_with_other_user_message_permissions_and_member(
         user: "me".to_owned(),
         user_id: Some(me),
     });
-    state.push_event(AppEvent::GuildCreate {
-        guild_id: guild,
-        name: "guild".to_owned(),
-        member_count: Some(1),
-        owner_id: Some(owner),
-        channels: vec![ChannelInfo {
-            guild_id: Some(guild),
-            channel_id: channel,
-            parent_id: None,
-            position: Some(0),
-            last_message_id: None,
-            name: "general".to_owned(),
-            kind: "GuildText".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
-        }],
-        members: include_current_member
-            .then_some(MemberInfo {
-                user_id: me,
-                display_name: "me".to_owned(),
-                username: Some("me".to_owned()),
-                is_bot: false,
-                avatar_url: None,
-                role_ids: Vec::new(),
-            })
-            .into_iter()
-            .collect(),
-        presences: Vec::new(),
-        roles: vec![RoleInfo {
-            id: Id::new(guild.get()),
-            name: "@everyone".to_owned(),
-            color: None,
-            position: 0,
-            hoist: false,
-            permissions,
-        }],
-        emojis: Vec::new(),
-    });
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            member_count: Some(1),
+            owner_id: Some(owner),
+            channels: vec![positioned_text_channel_info(guild, channel, "general", 0)],
+            members: include_current_member
+                .then_some(member_with_username(me, "me", "me"))
+                .into_iter()
+                .collect(),
+            roles: vec![role_info(Id::new(guild.get()), "@everyone", permissions)],
+            ..GuildCreateFixture::new(guild)
+        },
+    ));
     state.activate_guild(ActiveGuildScope::Guild(guild));
     state.activate_channel(channel);
-    state.push_event(AppEvent::MessageHistoryLoaded {
-        channel_id: channel,
-        before: None,
-        messages: vec![MessageInfo {
+    state.push_event(latest_history_loaded(
+        channel,
+        vec![MessageInfo {
             reactions,
             ..message_info(channel, 1)
         }],
-    });
+    ));
     state
 }
 
@@ -141,91 +352,36 @@ pub(super) fn state_with_hidden_and_visible_channels() -> DashboardState {
         user: "me".to_owned(),
         user_id: Some(me),
     });
-    state.push_event(AppEvent::GuildCreate {
-        guild_id: guild,
-        name: "guild".to_owned(),
-        member_count: Some(1),
-        owner_id: Some(owner),
-        channels: vec![
-            ChannelInfo {
-                guild_id: Some(guild),
-                channel_id: hidden,
-                parent_id: None,
-                position: Some(0),
-                last_message_id: None,
-                name: "secret".to_owned(),
-                kind: "GuildText".to_owned(),
-                message_count: None,
-                total_message_sent: None,
-                thread_archived: None,
-                thread_locked: None,
-                thread_pinned: None,
-                recipients: None,
-                permission_overwrites: vec![PermissionOverwriteInfo {
-                    id: guild.get(),
-                    kind: PermissionOverwriteKind::Role,
-                    allow: 0,
-                    deny: 0x400,
-                }],
-            },
-            ChannelInfo {
-                guild_id: Some(guild),
-                channel_id: visible,
-                parent_id: None,
-                position: Some(1),
-                last_message_id: None,
-                name: "general".to_owned(),
-                kind: "GuildText".to_owned(),
-                message_count: None,
-                total_message_sent: None,
-                thread_archived: None,
-                thread_locked: None,
-                thread_pinned: None,
-                recipients: None,
-                permission_overwrites: Vec::new(),
-            },
-            ChannelInfo {
-                guild_id: Some(guild),
-                channel_id: voice,
-                parent_id: None,
-                position: Some(2),
-                last_message_id: None,
-                name: "voice".to_owned(),
-                kind: "GuildVoice".to_owned(),
-                message_count: None,
-                total_message_sent: None,
-                thread_archived: None,
-                thread_locked: None,
-                thread_pinned: None,
-                recipients: None,
-                permission_overwrites: Vec::new(),
-            },
-        ],
-        members: vec![MemberInfo {
-            user_id: me,
-            display_name: "me".to_owned(),
-            username: None,
-            is_bot: false,
-            avatar_url: None,
-            role_ids: Vec::new(),
-        }],
-        presences: Vec::new(),
-        roles: vec![RoleInfo {
-            id: Id::new(guild.get()),
-            name: "@everyone".to_owned(),
-            color: None,
-            position: 0,
-            hoist: false,
-            permissions: 0x400,
-        }],
-        emojis: Vec::new(),
-    });
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            member_count: Some(1),
+            owner_id: Some(owner),
+            channels: vec![
+                ChannelInfo {
+                    permission_overwrites: vec![PermissionOverwriteInfo {
+                        deny: 0x400,
+                        ..PermissionOverwriteInfo::test(guild.get(), PermissionOverwriteKind::Role)
+                    }],
+                    ..positioned_text_channel_info(guild, hidden, "secret", 0)
+                },
+                positioned_text_channel_info(guild, visible, "general", 1),
+                ChannelInfo {
+                    position: Some(2),
+                    ..voice_channel_info(guild, voice, "voice")
+                },
+            ],
+            members: vec![member_info(me, "me")],
+            roles: vec![role_info(Id::new(guild.get()), "@everyone", 0x400)],
+            ..GuildCreateFixture::new(guild)
+        },
+    ));
     state.activate_guild(ActiveGuildScope::Guild(guild));
     state
 }
 
 pub(super) fn guild_state_with_overwrites(
     overwrites: Vec<PermissionOverwriteInfo>,
+    last_message_id: Option<Id<MessageMarker>>,
 ) -> DashboardState {
     let me: Id<UserMarker> = Id::new(10);
     let owner: Id<UserMarker> = Id::new(11);
@@ -236,48 +392,39 @@ pub(super) fn guild_state_with_overwrites(
         user: "me".to_owned(),
         user_id: Some(me),
     });
-    state.push_event(AppEvent::GuildCreate {
-        guild_id: guild,
-        name: "guild".to_owned(),
-        member_count: Some(1),
-        owner_id: Some(owner),
-        channels: vec![ChannelInfo {
-            guild_id: Some(guild),
-            channel_id: channel,
-            parent_id: None,
-            position: Some(0),
-            last_message_id: None,
-            name: "general".to_owned(),
-            kind: "GuildText".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: overwrites,
-        }],
-        members: vec![MemberInfo {
-            user_id: me,
-            display_name: "me".to_owned(),
-            username: None,
-            is_bot: false,
-            avatar_url: None,
-            role_ids: Vec::new(),
-        }],
-        presences: Vec::new(),
-        roles: vec![RoleInfo {
-            id: Id::new(guild.get()),
-            name: "@everyone".to_owned(),
-            color: None,
-            position: 0,
-            hoist: false,
-            permissions: 0x400 | 0x800, // VIEW + SEND
-        }],
-        emojis: Vec::new(),
-    });
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            member_count: Some(1),
+            owner_id: Some(owner),
+            channels: vec![ChannelInfo {
+                permission_overwrites: overwrites.clone(),
+                ..positioned_text_channel_info(guild, channel, "general", 0)
+            }],
+            members: vec![member_info(me, "me")],
+            roles: vec![role_info(
+                Id::new(guild.get()),
+                "@everyone",
+                PERM_VIEW_CHANNEL
+                    | PERM_SEND_MESSAGES
+                    | PERM_SEND_TTS_MESSAGES
+                    | PERM_ATTACH_FILES
+                    | PERM_READ_MESSAGE_HISTORY
+                    | PERM_USE_APPLICATION_COMMANDS,
+            )],
+            ..GuildCreateFixture::new(guild)
+        },
+    ));
     state.activate_guild(ActiveGuildScope::Guild(guild));
     state.activate_channel(channel);
+    state.push_event(AppEvent::ChannelUpsert(ChannelInfo {
+        permission_overwrites: overwrites,
+        last_message_id,
+        message_count: last_message_id.map(|_| 1),
+        ..positioned_text_channel_info(guild, channel, "general", 0)
+    }));
+    if last_message_id.is_some() {
+        state.push_event(latest_history_loaded(channel, Vec::new()));
+    }
     state
 }
 
@@ -291,88 +438,61 @@ pub(super) fn state_with_writable_channel_and_members() -> DashboardState {
         user: "me".to_owned(),
         user_id: Some(me),
     });
-    state.push_event(AppEvent::GuildCreate {
-        guild_id: guild,
-        name: "guild".to_owned(),
-        member_count: Some(3),
-        owner_id: Some(owner),
-        channels: vec![ChannelInfo {
-            guild_id: Some(guild),
-            channel_id: channel,
-            parent_id: None,
-            position: Some(0),
-            last_message_id: None,
-            name: "general".to_owned(),
-            kind: "GuildText".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
-        }],
-        members: vec![
-            MemberInfo {
-                user_id: me,
-                display_name: "me".to_owned(),
-                username: Some("me".to_owned()),
-                is_bot: false,
-                avatar_url: None,
-                role_ids: Vec::new(),
-            },
-            MemberInfo {
-                user_id: Id::new(20),
-                display_name: "Sally".to_owned(),
-                username: Some("salamander".to_owned()),
-                is_bot: false,
-                avatar_url: None,
-                role_ids: Vec::new(),
-            },
-            MemberInfo {
-                user_id: Id::new(21),
-                display_name: "Sammy".to_owned(),
-                username: Some("sammy42".to_owned()),
-                is_bot: false,
-                avatar_url: None,
-                role_ids: Vec::new(),
-            },
-            MemberInfo {
-                user_id: Id::new(22),
-                display_name: "Bob".to_owned(),
-                username: Some("bobtheb".to_owned()),
-                is_bot: false,
-                avatar_url: None,
-                role_ids: Vec::new(),
-            },
-            MemberInfo {
-                user_id: Id::new(23),
-                display_name: "Alias".to_owned(),
-                username: Some("Alias123".to_owned()),
-                is_bot: false,
-                avatar_url: None,
-                role_ids: Vec::new(),
-            },
-        ],
-        presences: vec![
-            (me, PresenceStatus::Online),
-            (Id::new(20), PresenceStatus::Online),
-            (Id::new(21), PresenceStatus::Online),
-            (Id::new(22), PresenceStatus::Online),
-            (Id::new(23), PresenceStatus::Online),
-        ],
-        roles: vec![RoleInfo {
-            id: Id::new(guild.get()),
-            name: "@everyone".to_owned(),
-            color: None,
-            position: 0,
-            hoist: false,
-            permissions: 0x400 | 0x800,
-        }],
-        emojis: Vec::new(),
-    });
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            member_count: Some(3),
+            owner_id: Some(owner),
+            channels: vec![positioned_text_channel_info(guild, channel, "general", 0)],
+            members: vec![
+                member_with_username(me, "me", "me"),
+                member_with_username(Id::new(20), "Sally", "salamander"),
+                member_with_username(Id::new(21), "Sammy", "sammy42"),
+                member_with_username(Id::new(22), "Bob", "bobtheb"),
+                member_with_username(Id::new(23), "Alias", "Alias123"),
+            ],
+            presences: vec![
+                PresenceEventFields {
+                    user_id: me,
+                    status: PresenceStatus::Online,
+                    activities: Vec::new(),
+                },
+                PresenceEventFields {
+                    user_id: Id::new(20),
+                    status: PresenceStatus::Online,
+                    activities: Vec::new(),
+                },
+                PresenceEventFields {
+                    user_id: Id::new(21),
+                    status: PresenceStatus::Online,
+                    activities: Vec::new(),
+                },
+                PresenceEventFields {
+                    user_id: Id::new(22),
+                    status: PresenceStatus::Online,
+                    activities: Vec::new(),
+                },
+                PresenceEventFields {
+                    user_id: Id::new(23),
+                    status: PresenceStatus::Online,
+                    activities: Vec::new(),
+                },
+            ],
+            roles: vec![role_info(
+                Id::new(guild.get()),
+                "@everyone",
+                PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_SEND_TTS_MESSAGES | PERM_ATTACH_FILES,
+            )],
+            ..GuildCreateFixture::new(guild)
+        },
+    ));
     state.activate_guild(ActiveGuildScope::Guild(guild));
     state.activate_channel(channel);
+    state.push_event(AppEvent::ChannelUpsert(ChannelInfo {
+        last_message_id: Some(Id::new(1)),
+        message_count: Some(1),
+        ..positioned_text_channel_info(guild, channel, "general", 0)
+    }));
+    state.push_event(latest_history_loaded(channel, Vec::new()));
     state
 }
 
@@ -382,43 +502,25 @@ pub(super) fn state_with_folder(folder_id: Option<u64>) -> DashboardState {
     let mut state = DashboardState::new();
 
     for (guild_id, name) in [(first_guild, "first"), (second_guild, "second")] {
-        state.push_event(AppEvent::GuildCreate {
-            guild_id,
-            name: name.to_owned(),
-            member_count: None,
-            channels: Vec::new(),
-            members: Vec::new(),
-            presences: Vec::new(),
-            roles: Vec::new(),
-            emojis: Vec::new(),
-            owner_id: None,
-        });
+        state.push_event(guild_create_event(guild_id, name, Vec::new()));
     }
-    state.push_event(AppEvent::GuildFoldersUpdate {
-        folders: vec![GuildFolder {
-            id: folder_id,
-            name: Some("folder".to_owned()),
-            color: None,
-            guild_ids: vec![first_guild, second_guild],
-        }],
-    });
+    state.push_event(super::user_settings_update(vec![GuildFolder {
+        id: folder_id,
+        name: Some("folder".to_owned()),
+        color: None,
+        guild_ids: vec![first_guild, second_guild],
+    }]));
     state
 }
 
 pub(super) fn state_with_many_guilds(count: u64) -> DashboardState {
     let mut state = DashboardState::new();
     for id in 1..=count {
-        state.push_event(AppEvent::GuildCreate {
-            guild_id: Id::new(id),
-            name: format!("guild {id}"),
-            member_count: None,
-            channels: Vec::new(),
-            members: Vec::new(),
-            presences: Vec::new(),
-            roles: Vec::new(),
-            emojis: Vec::new(),
-            owner_id: None,
-        });
+        state.push_event(guild_create_event(
+            Id::new(id),
+            format!("guild {id}"),
+            Vec::new(),
+        ));
     }
     state
 }
@@ -427,35 +529,12 @@ pub(super) fn state_with_many_channels(count: u64) -> DashboardState {
     let guild_id = Id::new(1);
     let mut state = DashboardState::new();
     let channels = (1..=count)
-        .map(|id| ChannelInfo {
-            guild_id: Some(guild_id),
-            channel_id: Id::new(id),
-            parent_id: None,
-            position: Some(id as i32),
-            last_message_id: None,
-            name: format!("channel {id}"),
-            kind: "text".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
+        .map(|id| {
+            positioned_text_channel_info(guild_id, Id::new(id), format!("channel {id}"), id as i32)
         })
         .collect();
 
-    state.push_event(AppEvent::GuildCreate {
-        guild_id,
-        name: "guild".to_owned(),
-        member_count: None,
-        channels,
-        members: Vec::new(),
-        presences: Vec::new(),
-        roles: Vec::new(),
-        emojis: Vec::new(),
-        owner_id: None,
-    });
+    state.push_event(guild_create_event(guild_id, "guild", channels));
     state.confirm_selected_guild();
     state
 }
@@ -465,45 +544,36 @@ pub(super) fn state_with_members(count: u64) -> DashboardState {
     let channel_id: Id<ChannelMarker> = Id::new(2);
     let mut state = DashboardState::new();
     let members = (1..=count)
-        .map(|id| MemberInfo {
-            user_id: Id::new(id),
-            display_name: format!("member {id}"),
-            username: None,
-            is_bot: false,
-            avatar_url: None,
-            role_ids: Vec::new(),
-        })
+        .map(|id| member_info(Id::new(id), format!("member {id}")))
         .collect();
     let presences = (1..=count)
-        .map(|id| (Id::new(id), PresenceStatus::Online))
+        .map(|id| PresenceEventFields {
+            user_id: Id::new(id),
+            status: PresenceStatus::Online,
+            activities: Vec::new(),
+        })
         .collect();
 
-    state.push_event(AppEvent::GuildCreate {
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            channels: vec![text_channel_info(guild_id, channel_id, "general")],
+            members,
+            presences,
+            ..GuildCreateFixture::new(guild_id)
+        },
+    ));
+    state.push_event(guild_member_list_event(
         guild_id,
-        name: "guild".to_owned(),
-        member_count: None,
-        channels: vec![ChannelInfo {
-            guild_id: Some(guild_id),
-            channel_id,
-            parent_id: None,
-            position: None,
-            last_message_id: None,
-            name: "general".to_owned(),
-            kind: "GuildText".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
-        }],
-        members,
-        presences,
-        roles: Vec::new(),
-        emojis: Vec::new(),
-        owner_id: None,
-    });
+        std::iter::once(GuildMemberListItem::Group {
+            id: "online".to_owned(),
+            count,
+        })
+        .chain((1..=count).map(|id| GuildMemberListItem::Member {
+            member: member_info(Id::new(id), format!("member {id}")),
+            presence: None,
+        }))
+        .collect(),
+    ));
     state.confirm_selected_guild();
     state
 }
@@ -514,54 +584,78 @@ pub(super) fn state_with_grouped_members() -> DashboardState {
     let role_id = Id::new(100);
     let mut state = DashboardState::new();
     let members = (1..=4)
-        .map(|id| MemberInfo {
-            user_id: Id::new(id),
-            display_name: format!("member {id}"),
-            username: None,
-            is_bot: false,
-            avatar_url: None,
-            role_ids: (id <= 2).then_some(role_id).into_iter().collect(),
+        .map(|id| {
+            member_with_roles(
+                Id::new(id),
+                format!("member {id}"),
+                (id <= 2).then_some(role_id).into_iter().collect(),
+            )
         })
         .collect();
 
-    state.push_event(AppEvent::GuildCreate {
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            channels: vec![text_channel_info(guild_id, channel_id, "general")],
+            members,
+            presences: vec![
+                PresenceEventFields {
+                    user_id: Id::new(1),
+                    status: PresenceStatus::Online,
+                    activities: Vec::new(),
+                },
+                PresenceEventFields {
+                    user_id: Id::new(2),
+                    status: PresenceStatus::Online,
+                    activities: Vec::new(),
+                },
+                PresenceEventFields {
+                    user_id: Id::new(3),
+                    status: PresenceStatus::Offline,
+                    activities: Vec::new(),
+                },
+                PresenceEventFields {
+                    user_id: Id::new(4),
+                    status: PresenceStatus::Offline,
+                    activities: Vec::new(),
+                },
+            ],
+            roles: vec![RoleInfo {
+                position: 1,
+                hoist: true,
+                ..RoleInfo::test(role_id, "Role")
+            }],
+            ..GuildCreateFixture::new(guild_id)
+        },
+    ));
+    state.push_event(guild_member_list_event(
         guild_id,
-        name: "guild".to_owned(),
-        member_count: None,
-        channels: vec![ChannelInfo {
-            guild_id: Some(guild_id),
-            channel_id,
-            parent_id: None,
-            position: None,
-            last_message_id: None,
-            name: "general".to_owned(),
-            kind: "GuildText".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
-        }],
-        members,
-        presences: vec![
-            (Id::new(1), PresenceStatus::Online),
-            (Id::new(2), PresenceStatus::Online),
-            (Id::new(3), PresenceStatus::Offline),
-            (Id::new(4), PresenceStatus::Offline),
+        vec![
+            GuildMemberListItem::Group {
+                id: role_id.get().to_string(),
+                count: 2,
+            },
+            GuildMemberListItem::Member {
+                member: member_with_roles(Id::new(1), "member 1", vec![role_id]),
+                presence: None,
+            },
+            GuildMemberListItem::Member {
+                member: member_with_roles(Id::new(2), "member 2", vec![role_id]),
+                presence: None,
+            },
+            GuildMemberListItem::Group {
+                id: "offline".to_owned(),
+                count: 2,
+            },
+            GuildMemberListItem::Member {
+                member: member_info(Id::new(3), "member 3"),
+                presence: None,
+            },
+            GuildMemberListItem::Member {
+                member: member_info(Id::new(4), "member 4"),
+                presence: None,
+            },
         ],
-        roles: vec![RoleInfo {
-            id: role_id,
-            name: "Role".to_owned(),
-            color: None,
-            position: 1,
-            hoist: true,
-            permissions: 0,
-        }],
-        emojis: Vec::new(),
-        owner_id: None,
-    });
+    ));
     state.confirm_selected_guild();
     state
 }
@@ -573,66 +667,17 @@ pub(super) fn state_with_channel_tree() -> DashboardState {
     let random_id = Id::new(12);
     let mut state = DashboardState::new();
 
-    state.push_event(AppEvent::GuildCreate {
-        guild_id,
-        name: "guild".to_owned(),
-        member_count: None,
-        channels: vec![
-            ChannelInfo {
-                guild_id: Some(guild_id),
-                channel_id: category_id,
-                parent_id: None,
-                position: Some(0),
-                last_message_id: None,
-                name: "Text Channels".to_owned(),
-                kind: "category".to_owned(),
-                message_count: None,
-                total_message_sent: None,
-                thread_archived: None,
-                thread_locked: None,
-                thread_pinned: None,
-                recipients: None,
-                permission_overwrites: Vec::new(),
-            },
-            ChannelInfo {
-                guild_id: Some(guild_id),
-                channel_id: general_id,
-                parent_id: Some(category_id),
-                position: Some(0),
-                last_message_id: None,
-                name: "general".to_owned(),
-                kind: "text".to_owned(),
-                message_count: None,
-                total_message_sent: None,
-                thread_archived: None,
-                thread_locked: None,
-                thread_pinned: None,
-                recipients: None,
-                permission_overwrites: Vec::new(),
-            },
-            ChannelInfo {
-                guild_id: Some(guild_id),
-                channel_id: random_id,
-                parent_id: Some(category_id),
-                position: Some(1),
-                last_message_id: None,
-                name: "random".to_owned(),
-                kind: "text".to_owned(),
-                message_count: None,
-                total_message_sent: None,
-                thread_archived: None,
-                thread_locked: None,
-                thread_pinned: None,
-                recipients: None,
-                permission_overwrites: Vec::new(),
-            },
-        ],
-        members: Vec::new(),
-        presences: Vec::new(),
-        roles: Vec::new(),
-        emojis: Vec::new(),
-        owner_id: None,
-    });
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            channels: vec![
+                category_channel_info(guild_id, category_id, "Text Channels", 0),
+                child_text_channel_info(guild_id, general_id, category_id, "general", 0),
+                child_text_channel_info(guild_id, random_id, category_id, "random", 1),
+            ],
+            roles: vec![role_info(Id::new(guild_id.get()), "@everyone", 0)],
+            ..GuildCreateFixture::new(guild_id)
+        },
+    ));
     state.confirm_selected_guild();
     state
 }
@@ -645,20 +690,8 @@ pub(super) fn state_with_direct_messages() -> DashboardState {
         (Id::new(30), "empty", None),
     ] {
         state.push_event(AppEvent::ChannelUpsert(ChannelInfo {
-            guild_id: None,
-            channel_id,
-            parent_id: None,
-            position: None,
             last_message_id,
-            name: name.to_owned(),
-            kind: "dm".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
+            ..dm_channel_info(channel_id, name.to_owned())
         }));
     }
     state
@@ -670,97 +703,69 @@ pub(super) fn state_with_messages(count: u64) -> DashboardState {
 
 pub(super) fn state_with_reaction_message() -> DashboardState {
     let mut state = state_with_messages(1);
-    state.push_event(AppEvent::MessageHistoryLoaded {
-        channel_id: Id::new(2),
-        before: None,
-        messages: vec![MessageInfo {
+    state.push_event(latest_history_loaded(
+        Id::new(2),
+        vec![MessageInfo {
             reactions: vec![
                 ReactionInfo {
-                    emoji: ReactionEmoji::Unicode("👍".to_owned()),
                     count: 2,
                     me: true,
+                    ..ReactionInfo::test(ReactionEmoji::Unicode("👍".to_owned()))
                 },
-                ReactionInfo {
-                    emoji: ReactionEmoji::Custom {
-                        id: Id::new(50),
-                        name: Some("party".to_owned()),
-                        animated: false,
-                    },
-                    count: 1,
-                    me: false,
-                },
+                ReactionInfo::test(ReactionEmoji::Custom {
+                    id: Id::new(50),
+                    name: Some("party".to_owned()),
+                    animated: false,
+                }),
             ],
             ..message_info(Id::new(2), 1)
         }],
-    });
+    ));
     state
 }
 
 pub(super) fn state_with_custom_emojis() -> DashboardState {
     let guild_id = Id::new(1);
     let channel_id: Id<ChannelMarker> = Id::new(2);
+    let me: Id<UserMarker> = Id::new(10);
     let mut state = DashboardState::new();
 
-    state.push_event(AppEvent::GuildCreate {
-        guild_id,
-        name: "guild".to_owned(),
-        member_count: None,
-        channels: vec![ChannelInfo {
-            guild_id: Some(guild_id),
-            channel_id,
-            parent_id: None,
-            position: None,
-            last_message_id: None,
-            name: "general".to_owned(),
-            kind: "GuildText".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
-        }],
-        members: Vec::new(),
-        presences: Vec::new(),
-        roles: Vec::new(),
-        emojis: vec![
-            CustomEmojiInfo {
-                id: Id::new(50),
-                name: "party_time".to_owned(),
-                animated: true,
-                available: true,
-            },
-            CustomEmojiInfo {
-                id: Id::new(51),
-                name: "gone".to_owned(),
-                animated: false,
-                available: false,
-            },
-        ],
-        owner_id: None,
+    state.push_event(AppEvent::Ready {
+        user: "me".to_owned(),
+        user_id: Some(me),
     });
-    state.confirm_selected_guild();
-    state.confirm_selected_channel();
-    state.push_event(AppEvent::MessageCreate {
-        guild_id: Some(guild_id),
-        channel_id,
-        message_id: Id::new(1),
-        author_id: Id::new(99),
-        author: "neo".to_owned(),
-        author_avatar_url: None,
-        author_role_ids: Vec::new(),
-        message_kind: MessageKind::regular(),
-        reference: None,
-        reply: None,
-        poll: None,
-        content: Some("hello".to_owned()),
-        sticker_names: Vec::new(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        embeds: Vec::new(),
-        forwarded_snapshots: Vec::new(),
-    });
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            member_count: Some(1),
+            owner_id: Some(Id::new(11)),
+            channels: vec![text_channel_info(guild_id, channel_id, "general")],
+            members: vec![member_info(me, "me")],
+            roles: vec![role_info(
+                Id::new(guild_id.get()),
+                "@everyone",
+                PERM_VIEW_CHANNEL
+                    | PERM_SEND_MESSAGES
+                    | PERM_READ_MESSAGE_HISTORY
+                    | PERM_ADD_REACTIONS
+                    | PERM_USE_EXTERNAL_EMOJIS,
+            )],
+            emojis: vec![
+                CustomEmojiInfo {
+                    animated: true,
+                    ..CustomEmojiInfo::test(Id::new(50), "party_time")
+                },
+                CustomEmojiInfo {
+                    available: false,
+                    ..CustomEmojiInfo::test(Id::new(51), "gone")
+                },
+            ],
+            ..GuildCreateFixture::new(guild_id)
+        },
+    ));
+    state.activate_guild(ActiveGuildScope::Guild(guild_id));
+    state.activate_channel(channel_id);
+    state.push_event(message_create_event(guild_text_message(1, "hello")));
+    state.push_event(latest_history_loaded(channel_id, Vec::new()));
     state
 }
 
@@ -769,53 +774,14 @@ pub(super) fn state_with_single_message_content(content: &str) -> DashboardState
     let channel_id: Id<ChannelMarker> = Id::new(2);
     let mut state = DashboardState::new();
 
-    state.push_event(AppEvent::GuildCreate {
+    state.push_event(guild_create_event(
         guild_id,
-        name: "guild".to_owned(),
-        member_count: None,
-        channels: vec![ChannelInfo {
-            guild_id: Some(guild_id),
-            channel_id,
-            parent_id: None,
-            position: None,
-            last_message_id: None,
-            name: "general".to_owned(),
-            kind: "GuildText".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
-        }],
-        members: Vec::new(),
-        presences: Vec::new(),
-        roles: Vec::new(),
-        emojis: Vec::new(),
-        owner_id: None,
-    });
-    state.confirm_selected_guild();
-    state.confirm_selected_channel();
-    state.push_event(AppEvent::MessageCreate {
-        guild_id: Some(guild_id),
-        channel_id,
-        message_id: Id::new(1),
-        author_id: Id::new(99),
-        author: "neo".to_owned(),
-        author_avatar_url: None,
-        author_role_ids: Vec::new(),
-        message_kind: crate::discord::MessageKind::regular(),
-        reference: None,
-        reply: None,
-        poll: None,
-        content: Some(content.to_owned()),
-        sticker_names: Vec::new(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        embeds: Vec::new(),
-        forwarded_snapshots: Vec::new(),
-    });
+        "guild",
+        vec![text_channel_info(guild_id, channel_id, "general")],
+    ));
+    state.activate_guild(ActiveGuildScope::Guild(guild_id));
+    state.activate_channel(channel_id);
+    state.push_event(message_create_event(guild_text_message(1, content)));
     state
 }
 
@@ -823,77 +789,51 @@ pub(super) fn state_with_thread_created_message() -> DashboardState {
     let guild_id = Id::new(1);
     let parent_id: Id<ChannelMarker> = Id::new(2);
     let thread_id: Id<ChannelMarker> = Id::new(10);
+    let me: Id<UserMarker> = Id::new(10);
     let mut state = DashboardState::new();
 
-    state.push_event(AppEvent::GuildCreate {
-        guild_id,
-        name: "guild".to_owned(),
-        member_count: None,
-        channels: vec![
-            ChannelInfo {
-                guild_id: Some(guild_id),
-                channel_id: parent_id,
-                parent_id: None,
-                position: None,
-                last_message_id: None,
-                name: "general".to_owned(),
-                kind: "GuildText".to_owned(),
-                message_count: None,
-                total_message_sent: None,
-                thread_archived: None,
-                thread_locked: None,
-                thread_pinned: None,
-                recipients: None,
-                permission_overwrites: Vec::new(),
-            },
-            ChannelInfo {
-                guild_id: Some(guild_id),
-                channel_id: thread_id,
-                parent_id: Some(parent_id),
-                position: None,
-                last_message_id: None,
-                name: "release notes".to_owned(),
-                kind: "thread".to_owned(),
-                message_count: Some(12),
-                total_message_sent: Some(14),
-                thread_archived: Some(false),
-                thread_locked: Some(false),
-                thread_pinned: None,
-                recipients: None,
-                permission_overwrites: Vec::new(),
-            },
-        ],
-        members: Vec::new(),
-        presences: Vec::new(),
-        roles: Vec::new(),
-        emojis: Vec::new(),
-        owner_id: None,
+    state.push_event(AppEvent::Ready {
+        user: "me".to_owned(),
+        user_id: Some(me),
     });
-    state.confirm_selected_guild();
-    state.confirm_selected_channel();
-    state.push_event(AppEvent::MessageCreate {
-        guild_id: Some(guild_id),
-        channel_id: parent_id,
-        message_id: Id::new(1),
-        author_id: Id::new(99),
-        author: "neo".to_owned(),
-        author_avatar_url: None,
-        author_role_ids: Vec::new(),
-        message_kind: MessageKind::new(18),
-        reference: Some(MessageReferenceInfo {
-            guild_id: Some(guild_id),
-            channel_id: Some(thread_id),
-            message_id: None,
-        }),
-        reply: None,
-        poll: None,
-        content: Some("release notes".to_owned()),
-        sticker_names: Vec::new(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        embeds: Vec::new(),
-        forwarded_snapshots: Vec::new(),
-    });
+    state.push_event(crate::discord::test_builders::guild_create_event(
+        GuildCreateFixture {
+            name: "guild".to_owned(),
+            member_count: Some(1),
+            owner_id: Some(Id::new(11)),
+            members: vec![member_info(me, "me")],
+            roles: vec![role_info(
+                Id::new(guild_id.get()),
+                "@everyone",
+                PERM_VIEW_CHANNEL
+                    | PERM_SEND_MESSAGES
+                    | PERM_SEND_MESSAGES_IN_THREADS
+                    | PERM_READ_MESSAGE_HISTORY,
+            )],
+            channels: vec![
+                text_channel_info(guild_id, parent_id, "general"),
+                ChannelInfo {
+                    message_count: Some(12),
+                    member_count: None,
+                    total_message_sent: Some(14),
+                    ..thread_channel_info(guild_id, parent_id, thread_id, "release notes")
+                },
+            ],
+            ..GuildCreateFixture::new(guild_id)
+        },
+    ));
+    state.activate_guild(ActiveGuildScope::Guild(guild_id));
+    state.activate_channel(parent_id);
+    state.push_event(message_create_event(
+        MessageCreateFixture::guild_message(guild_id, parent_id, Id::new(1))
+            .with_message_kind(MessageKind::new(18))
+            .with_reference(MessageReferenceInfo {
+                guild_id: Some(guild_id),
+                channel_id: Some(thread_id),
+                message_id: None,
+            })
+            .with_content("release notes"),
+    ));
     state
 }
 
@@ -905,7 +845,9 @@ pub(super) fn height_test_message(content: &str) -> MessageState {
         author_id: Id::new(99),
         author: "neo".to_owned(),
         author_avatar_url: None,
+        author_is_bot: false,
         message_kind: MessageKind::regular(),
+        interaction: None,
         reference: None,
         reply: None,
         poll: None,
@@ -936,108 +878,61 @@ pub(super) fn state_with_messages_matching(
     let channel_id: Id<ChannelMarker> = Id::new(2);
     let mut state = DashboardState::new();
 
-    state.push_event(AppEvent::GuildCreate {
+    state.push_event(guild_create_event(
         guild_id,
-        name: "guild".to_owned(),
-        member_count: None,
-        channels: vec![ChannelInfo {
-            guild_id: Some(guild_id),
-            channel_id,
-            parent_id: None,
-            position: None,
-            last_message_id: None,
-            name: "general".to_owned(),
-            kind: "GuildText".to_owned(),
-            message_count: None,
-            total_message_sent: None,
-            thread_archived: None,
-            thread_locked: None,
-            thread_pinned: None,
-            recipients: None,
-            permission_overwrites: Vec::new(),
-        }],
-        members: Vec::new(),
-        presences: Vec::new(),
-        roles: Vec::new(),
-        emojis: Vec::new(),
-        owner_id: None,
-    });
+        "guild",
+        vec![text_channel_info(guild_id, channel_id, "general")],
+    ));
     state.confirm_selected_guild();
     state.confirm_selected_channel();
     for id in message_ids {
-        state.push_event(AppEvent::MessageCreate {
-            guild_id: Some(guild_id),
-            channel_id,
-            message_id: Id::new(id),
-            author_id: Id::new(99),
-            author: "neo".to_owned(),
-            author_avatar_url: None,
-            author_role_ids: Vec::new(),
-            message_kind: crate::discord::MessageKind::regular(),
-            reference: None,
-            reply: None,
-            poll: None,
-            content: Some(format!("msg {id}")),
-            sticker_names: Vec::new(),
-            mentions: Vec::new(),
-            attachments: has_image(id)
-                .then(|| image_attachment(id))
-                .into_iter()
-                .collect(),
-            embeds: Vec::new(),
-            forwarded_snapshots: Vec::new(),
-        });
+        let attachments = has_image(id)
+            .then(|| image_attachment(id))
+            .into_iter()
+            .collect();
+        state.push_event(message_create_event(
+            guild_text_message(id, format!("msg {id}")).with_attachments(attachments),
+        ));
     }
+    state.push_event(latest_history_loaded(channel_id, Vec::new()));
     state
 }
 
 pub(super) fn push_text_message(state: &mut DashboardState, message_id: u64, content: &str) {
-    state.push_event(AppEvent::MessageCreate {
-        guild_id: Some(Id::new(1)),
-        channel_id: Id::new(2),
-        message_id: Id::new(message_id),
-        author_id: Id::new(99),
-        author: "neo".to_owned(),
-        author_avatar_url: None,
-        author_role_ids: Vec::new(),
-        message_kind: MessageKind::regular(),
-        reference: None,
-        reply: None,
-        poll: None,
-        content: Some(content.to_owned()),
-        sticker_names: Vec::new(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        embeds: Vec::new(),
-        forwarded_snapshots: Vec::new(),
-    });
+    state.push_event(message_create_event(guild_text_message(
+        message_id, content,
+    )));
+}
+
+pub(super) fn guild_text_message(
+    message_id: u64,
+    content: impl Into<String>,
+) -> MessageCreateFixture {
+    MessageCreateFixture::guild_message(Id::new(1), Id::new(2), Id::new(message_id))
+        .with_content(content)
 }
 
 pub(super) fn image_attachment(id: u64) -> AttachmentInfo {
     AttachmentInfo {
-        id: Id::new(id),
-        filename: format!("image-{id}.png"),
         url: format!("https://cdn.discordapp.com/image-{id}.png"),
         proxy_url: format!("https://media.discordapp.net/image-{id}.png"),
         content_type: Some("image/png".to_owned()),
         size: 2048,
         width: Some(640),
         height: Some(480),
-        description: None,
+        ..AttachmentInfo::test(Id::new(id), format!("image-{id}.png"))
     }
 }
 
 pub(super) fn video_attachment(id: u64) -> AttachmentInfo {
     AttachmentInfo {
-        id: Id::new(id),
-        filename: format!("clip-{id}.mp4"),
         url: format!("https://cdn.discordapp.com/clip-{id}.mp4"),
         proxy_url: format!("https://media.discordapp.net/clip-{id}.mp4"),
         content_type: Some("video/mp4".to_owned()),
         size: 78_364_758,
         width: Some(1920),
         height: Some(1080),
-        description: None,
+        ..AttachmentInfo::test(Id::new(id), format!("clip-{id}.mp4"))
     }
 }
 
@@ -1045,82 +940,51 @@ pub(super) fn youtube_embed() -> EmbedInfo {
     EmbedInfo {
         color: Some(0xff0000),
         provider_name: Some("YouTube".to_owned()),
-        author_name: None,
         title: Some("Example Video".to_owned()),
         description: Some("A video description".to_owned()),
-        timestamp: None,
-        fields: Vec::new(),
-        footer_text: None,
         url: Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_owned()),
         thumbnail_url: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".to_owned()),
-        thumbnail_proxy_url: None,
         thumbnail_width: Some(480),
         thumbnail_height: Some(360),
-        image_url: None,
-        image_proxy_url: None,
-        image_width: None,
-        image_height: None,
-        video_url: None,
+        ..EmbedInfo::test()
     }
 }
 
 pub(super) fn forwarded_snapshot(id: u64) -> MessageSnapshotInfo {
     MessageSnapshotInfo {
         content: Some(format!("forwarded {id}")),
-        sticker_names: Vec::new(),
-        mentions: Vec::new(),
         attachments: vec![image_attachment(id)],
-        embeds: Vec::new(),
-        source_channel_id: None,
-        timestamp: None,
+        ..MessageSnapshotInfo::test()
     }
 }
 
 pub(super) fn message_info(channel_id: Id<ChannelMarker>, message_id: u64) -> MessageInfo {
     MessageInfo {
         guild_id: Some(Id::new(1)),
-        channel_id,
-        message_id: Id::new(message_id),
         author_id: Id::new(99),
         author: "neo".to_owned(),
-        author_avatar_url: None,
-        author_role_ids: Vec::new(),
-        message_kind: MessageKind::regular(),
-        reference: None,
-        reply: None,
-        poll: None,
-        pinned: false,
-        reactions: Vec::new(),
         content: Some(format!("msg {message_id}")),
-        sticker_names: Vec::new(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        embeds: Vec::new(),
-        forwarded_snapshots: Vec::new(),
-        ..MessageInfo::default()
+        ..MessageInfo::test(channel_id, Id::new(message_id))
     }
 }
 
 pub(super) fn poll_info(allow_multiselect: bool) -> PollInfo {
     PollInfo {
-        question: "What should we eat?".to_owned(),
         answers: vec![
             PollAnswerInfo {
-                answer_id: 1,
-                text: "Soup".to_owned(),
                 vote_count: Some(2),
                 me_voted: true,
+                ..PollAnswerInfo::test(1, "Soup")
             },
             PollAnswerInfo {
-                answer_id: 2,
-                text: "Noodles".to_owned(),
                 vote_count: Some(1),
-                me_voted: false,
+                ..PollAnswerInfo::test(2, "Noodles")
             },
         ],
         allow_multiselect,
         results_finalized: Some(false),
         total_votes: Some(3),
+        ..PollInfo::test("What should we eat?")
     }
 }
 
@@ -1129,33 +993,21 @@ pub(super) fn state_with_two_guilds() -> DashboardState {
     let first_guild = Id::new(1);
     let second_guild = Id::new(2);
     for (guild_id, name) in [(first_guild, "first"), (second_guild, "second")] {
-        state.push_event(AppEvent::GuildCreate {
-            guild_id,
-            name: name.to_owned(),
-            member_count: None,
-            channels: Vec::new(),
-            members: Vec::new(),
-            presences: Vec::new(),
-            roles: Vec::new(),
-            emojis: Vec::new(),
-            owner_id: None,
-        });
+        state.push_event(guild_create_event(guild_id, name, Vec::new()));
     }
-    state.push_event(AppEvent::GuildFoldersUpdate {
-        folders: vec![
-            GuildFolder {
-                id: None,
-                name: None,
-                color: None,
-                guild_ids: vec![first_guild],
-            },
-            GuildFolder {
-                id: None,
-                name: None,
-                color: None,
-                guild_ids: vec![second_guild],
-            },
-        ],
-    });
+    state.push_event(super::user_settings_update(vec![
+        GuildFolder {
+            id: None,
+            name: None,
+            color: None,
+            guild_ids: vec![first_guild],
+        },
+        GuildFolder {
+            id: None,
+            name: None,
+            color: None,
+            guild_ids: vec![second_guild],
+        },
+    ]));
     state
 }

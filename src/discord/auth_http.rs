@@ -1,22 +1,95 @@
-pub(super) const DISCORD_ORIGIN: &str = "https://discord.com";
-pub(super) const DISCORD_LOGIN_REFERER: &str = "https://discord.com/login";
-pub(super) const DISCORD_WEB_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-                          (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+use std::sync::Arc;
 
-pub(super) fn discord_web_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .user_agent(DISCORD_WEB_USER_AGENT)
-        .build()
+use super::fingerprint::{
+    CLIENT_BUILD_NUMBER, ClientFingerprint, DISCORD_ORIGIN, discord_api_request_headers,
+    discord_http_client, insert_fingerprint_header,
+};
+
+pub(super) const DISCORD_LOGIN_REFERER: &str = "https://discord.com/login";
+
+#[derive(Clone)]
+pub(crate) struct DiscordAuthSession {
+    fingerprint: Arc<ClientFingerprint>,
+    http: wreq::Client,
 }
 
-pub(super) fn discord_login_headers() -> reqwest::header::HeaderMap {
-    use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, HeaderMap, HeaderValue, ORIGIN, REFERER};
+impl DiscordAuthSession {
+    pub(crate) fn fallback() -> crate::Result<Self> {
+        Self::new(Arc::new(ClientFingerprint::new(CLIENT_BUILD_NUMBER)))
+    }
 
-    let mut headers = HeaderMap::new();
-    headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
-    headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US,en;q=0.9"));
+    pub(crate) fn new(fingerprint: Arc<ClientFingerprint>) -> crate::Result<Self> {
+        let http = discord_http_client(&fingerprint)?;
+        Ok(Self { fingerprint, http })
+    }
+
+    pub(crate) fn with_http(fingerprint: Arc<ClientFingerprint>, http: wreq::Client) -> Self {
+        Self { fingerprint, http }
+    }
+
+    pub(crate) fn fingerprint(&self) -> &ClientFingerprint {
+        &self.fingerprint
+    }
+
+    pub(crate) fn fingerprint_arc(&self) -> Arc<ClientFingerprint> {
+        Arc::clone(&self.fingerprint)
+    }
+
+    pub(crate) fn http(&self) -> wreq::Client {
+        self.http.clone()
+    }
+}
+
+pub(super) fn discord_login_headers(fingerprint: &ClientFingerprint) -> wreq::header::HeaderMap {
+    use wreq::header::{CACHE_CONTROL, HeaderValue, ORIGIN, PRAGMA};
+
+    let mut headers = discord_api_request_headers(fingerprint, DISCORD_LOGIN_REFERER);
     headers.insert(ORIGIN, HeaderValue::from_static(DISCORD_ORIGIN));
-    headers.insert(REFERER, HeaderValue::from_static(DISCORD_LOGIN_REFERER));
-    headers.insert("X-Discord-Locale", HeaderValue::from_static("en-US"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
+    insert_fingerprint_header(&mut headers, fingerprint);
     headers
+}
+
+#[cfg(test)]
+mod tests {
+    use wreq::header::{CACHE_CONTROL, ORIGIN, PRAGMA, REFERER};
+
+    use super::*;
+    use crate::discord::fingerprint::{CLIENT_BUILD_NUMBER, discord_rest_headers};
+
+    #[test]
+    fn login_headers_keep_the_explicit_auth_policy() {
+        let fingerprint = ClientFingerprint::new(CLIENT_BUILD_NUMBER);
+        let login = discord_login_headers(&fingerprint);
+        let rest = discord_rest_headers(&fingerprint);
+
+        for name in [
+            "user-agent",
+            "accept-language",
+            "X-Discord-Locale",
+            "X-Discord-Timezone",
+            "X-Super-Properties",
+        ] {
+            assert_eq!(login.get(name), rest.get(name));
+        }
+        assert_eq!(
+            login.get(REFERER).and_then(|value| value.to_str().ok()),
+            Some(DISCORD_LOGIN_REFERER)
+        );
+        assert_eq!(
+            login.get(ORIGIN).and_then(|value| value.to_str().ok()),
+            Some(DISCORD_ORIGIN)
+        );
+        assert_eq!(
+            login
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-cache")
+        );
+        assert_eq!(
+            login.get(PRAGMA).and_then(|value| value.to_str().ok()),
+            Some("no-cache")
+        );
+    }
 }

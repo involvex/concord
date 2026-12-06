@@ -20,13 +20,19 @@ Open an issue at <https://github.com/chojs23/concord/issues> with:
   Sixel, Halfblocks).
 - Concord version
 - Steps to reproduce, expected behavior, actual behavior.
-- Relevant log excerpts. You can enable file logging via the in-app diagnostics
-  popup; **redact tokens, passwords, MFA codes, QR tickets, and any raw auth
-  response bodies before sharing logs**.
+- Relevant log excerpts. To enable detailed file logging, start Concord with
+
+```
+CONCORD_DEBUG=1 concord
+```
+
+Logs are written to `concord.log` in the Concord
+config directory. **Redact tokens, passwords, MFA codes, QR tickets, and any
+raw auth response bodies before sharing logs**.
 
 ## Development setup
 
-You need the Rust **stable** toolchain. MSRV is **1.85** and the edition is
+You need the Rust **stable** toolchain. MSRV is **1.99** and the edition is
 **2024**.
 
 ```sh
@@ -42,8 +48,10 @@ A Nix dev shell with the pinned toolchain and `rust-analyzer` is available:
 nix develop
 ```
 
-Cargo is the only build tool. There is no Makefile, Justfile, or workspace
-root.
+Use Cargo to build the project. Native dependencies also require CMake, a
+C11/C++17 compiler, and libclang, even with `--no-default-features`. See the
+[platform setup instructions](./README.md#build-from-source), including LLVM and
+`LIBCLANG_PATH` on macOS and Windows.
 
 ## Before you push
 

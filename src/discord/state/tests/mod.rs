@@ -1,33 +1,57 @@
+use std::collections::BTreeMap;
+
 use crate::discord::ids::{
     Id,
     marker::{ChannelMarker, GuildMarker, MessageMarker, RoleMarker, UserMarker},
 };
 
-use crate::discord::{
-    ActivityInfo, ActivityKind, AppEvent, AttachmentUpdate, ChannelInfo,
-    ChannelNotificationOverrideInfo, ChannelRecipientInfo, ChannelUnreadState,
-    ChannelVisibilityStats, CustomEmojiInfo, DiscordState, FriendStatus,
-    GuildNotificationSettingsInfo, MemberInfo, MentionInfo, MessageInfo, MessageKind,
-    MessageReferenceInfo, MessageSnapshotInfo, MessageState, MutualGuildInfo, NotificationLevel,
-    PermissionOverwriteInfo, PermissionOverwriteKind, PollAnswerInfo, PollInfo, PresenceStatus,
-    ReactionEmoji, ReactionInfo, ReadStateInfo, RelationshipInfo, ReplyInfo, RoleInfo,
-    UserProfileInfo, VoiceStateInfo,
+use crate::discord::test_builders::{
+    ChannelPinsUpdateFixture, CurrentUserPollVoteUpdateFixture, CurrentUserReactionAddFixture,
+    CurrentUserReactionRemoveFixture, GuildCreateFixture, GuildUpdateFixture, MessageAckFixture,
+    MessageCreateFixture, MessageDeleteBulkFixture, MessageHistoryAfterLoadedFixture,
+    MessageHistoryLoadedFixture, MessagePinnedUpdateFixture, MessageReactionAddFixture,
+    MessageReactionRemoveAllFixture, MessageReactionRemoveEmojiFixture,
+    MessageReactionRemoveFixture, UserIdentityUpdateFixture, VoiceSpeakingUpdateFixture,
+    channel_pins_update_event, current_user_poll_vote_update_event,
+    current_user_reaction_add_event, current_user_reaction_remove_event, guild_create_event,
+    guild_update_event, message_ack_event, message_create_event, message_delete_bulk_event,
+    message_history_after_loaded_event, message_history_loaded_event, message_pinned_update_event,
+    message_reaction_add_event, message_reaction_remove_all_event,
+    message_reaction_remove_emoji_event, message_reaction_remove_event, user_identity_update_event,
+    voice_speaking_update_event,
 };
+use crate::discord::{
+    ActivityInfo, ActivityKind, AppEvent, AttachmentUpdate, BASE_ATTACHMENT_LIMIT_BYTES,
+    ChannelInfo, ChannelNotificationOverrideInfo, ChannelRecipientInfo, ChannelUnreadState,
+    ChannelVisibilityStats, CurrentVoiceConnectionState, CustomEmojiInfo, DiscordState,
+    FriendStatus, GuildBoostTier, GuildMemberListItem, GuildMemberListOperation,
+    GuildMemberListUpdateInfo, GuildMembersChunkInfo, GuildNotificationSettingsInfo, MemberInfo,
+    MentionInfo, MessageComponentInfo, MessageInfo, MessageKind, MessageReferenceInfo,
+    MessageSnapshotInfo, MessageState, MessageUpdateDispatchInfo, MessageUpdateEventFields,
+    NotificationLevel, PermissionOverwriteInfo, PermissionOverwriteKind, PollAnswerInfo, PollInfo,
+    PremiumTier, PresenceStatus, ReactionEmoji, ReactionInfo, ReadStateInfo, ReadySnapshotInfo,
+    RelationshipInfo, ReplyInfo, RoleInfo, ThreadGatewayInfo, ThreadListSyncInfo, ThreadMemberInfo,
+    ThreadMemberListUpdateInfo, ThreadMetadataInfo, UserGuildSettingsInfo, UserProfileInfo,
+    VoiceStateInfo,
+};
+
+mod channels;
+mod guilds;
+mod members;
+mod messages;
+mod notifications;
+mod permissions;
+mod profiles;
+mod reads;
+mod snapshots;
+mod streams;
+mod sync;
+mod upload_limits;
 
 fn profile_info(user_id: u64, guild_nick: Option<&str>) -> UserProfileInfo {
     UserProfileInfo {
-        user_id: Id::new(user_id),
-        username: format!("user-{user_id}"),
-        global_name: None,
         guild_nick: guild_nick.map(str::to_owned),
-        role_ids: Vec::new(),
-        avatar_url: None,
-        bio: None,
-        pronouns: None,
-        mutual_guilds: Vec::<MutualGuildInfo>::new(),
-        mutual_friends_count: 0,
-        friend_status: FriendStatus::None,
-        note: None,
+        ..UserProfileInfo::test(Id::new(user_id), format!("user-{user_id}"))
     }
 }
 
@@ -44,45 +68,157 @@ fn relationship_info(
         nickname: nickname.map(str::to_owned),
         display_name: display_name.map(str::to_owned),
         username: username.map(str::to_owned),
+        ignored: false,
     }
 }
 
-fn guild_text_channel(guild_id: Id<GuildMarker>, channel_id: Id<ChannelMarker>) -> ChannelInfo {
+fn channel_info(
+    channel_id: Id<ChannelMarker>,
+    kind: impl Into<String>,
+    permission_overwrites: Vec<PermissionOverwriteInfo>,
+) -> ChannelInfo {
+    ChannelInfo {
+        permission_overwrites,
+        ..ChannelInfo::test(channel_id, kind)
+    }
+}
+
+fn guild_category_channel(
+    guild_id: Id<GuildMarker>,
+    channel_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+    position: i32,
+) -> ChannelInfo {
     ChannelInfo {
         guild_id: Some(guild_id),
-        channel_id,
-        parent_id: None,
-        position: None,
-        last_message_id: None,
-        name: "general".to_owned(),
-        kind: "GuildText".to_owned(),
-        message_count: None,
-        total_message_sent: None,
-        thread_archived: None,
-        thread_locked: None,
-        thread_pinned: None,
-        recipients: None,
-        permission_overwrites: Vec::new(),
+        name: name.into(),
+        kind: "category".to_owned(),
+        position: Some(position),
+        ..channel_info(channel_id, "category", Vec::new())
     }
 }
 
-fn private_channel(channel_id: Id<ChannelMarker>) -> ChannelInfo {
+fn guild_child_text_channel(
+    guild_id: Id<GuildMarker>,
+    channel_id: Id<ChannelMarker>,
+    parent_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+    position: i32,
+) -> ChannelInfo {
     ChannelInfo {
-        guild_id: None,
-        channel_id,
-        parent_id: None,
-        position: None,
-        last_message_id: None,
-        name: "dm".to_owned(),
-        kind: "dm".to_owned(),
-        message_count: None,
-        total_message_sent: None,
-        thread_archived: None,
-        thread_locked: None,
-        thread_pinned: None,
-        recipients: None,
-        permission_overwrites: Vec::new(),
+        guild_id: Some(guild_id),
+        name: name.into(),
+        kind: "text".to_owned(),
+        parent_id: Some(parent_id),
+        owner_id: None,
+        position: Some(position),
+        ..channel_info(channel_id, "text", Vec::new())
     }
+}
+
+fn dm_channel(channel_id: Id<ChannelMarker>, name: impl Into<String>) -> ChannelInfo {
+    ChannelInfo {
+        kind: "dm".to_owned(),
+        name: name.into(),
+        ..channel_info(channel_id, "dm", Vec::new())
+    }
+}
+
+fn dm_channel_with_recipients(
+    channel_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+    kind: impl Into<String>,
+    recipients: Vec<ChannelRecipientInfo>,
+) -> ChannelInfo {
+    ChannelInfo {
+        kind: kind.into(),
+        recipients: Some(recipients),
+        ..dm_channel(channel_id, name)
+    }
+}
+
+fn guild_thread_channel(
+    guild_id: Id<GuildMarker>,
+    channel_id: Id<ChannelMarker>,
+    parent_id: Id<ChannelMarker>,
+    name: impl Into<String>,
+) -> ChannelInfo {
+    ChannelInfo {
+        guild_id: Some(guild_id),
+        parent_id: Some(parent_id),
+        owner_id: None,
+        name: name.into(),
+        kind: "thread".to_owned(),
+        thread_metadata: Some(crate::discord::ThreadMetadataInfo::test(false, false)),
+        ..channel_info(channel_id, "thread", Vec::new())
+    }
+}
+
+fn guild_voice_channel(guild_id: Id<GuildMarker>, channel_id: Id<ChannelMarker>) -> ChannelInfo {
+    ChannelInfo {
+        guild_id: Some(guild_id),
+        kind: "GuildVoice".to_owned(),
+        name: "Lobby".to_owned(),
+        position: Some(0),
+        ..channel_info(channel_id, "GuildVoice", Vec::new())
+    }
+}
+
+fn member_info(user_id: Id<UserMarker>, display_name: impl Into<String>) -> MemberInfo {
+    MemberInfo::test(user_id, display_name)
+}
+
+fn member_with_username(user_id: Id<UserMarker>, display_name: &str, username: &str) -> MemberInfo {
+    MemberInfo {
+        username: Some(username.to_owned()),
+        ..member_info(user_id, display_name)
+    }
+}
+
+fn member_with_roles(
+    user_id: Id<UserMarker>,
+    display_name: impl Into<String>,
+    role_ids: Vec<Id<RoleMarker>>,
+) -> MemberInfo {
+    MemberInfo {
+        role_ids,
+        ..member_info(user_id, display_name)
+    }
+}
+
+fn role_info(role_id: Id<RoleMarker>, name: impl Into<String>, permissions: u64) -> RoleInfo {
+    RoleInfo {
+        permissions,
+        ..RoleInfo::test(role_id, name)
+    }
+}
+
+fn voice_state(
+    guild_id: Id<GuildMarker>,
+    channel_id: Option<Id<ChannelMarker>>,
+    user_id: Id<UserMarker>,
+) -> VoiceStateInfo {
+    VoiceStateInfo::test(guild_id, channel_id, user_id)
+}
+
+fn read_state_info(
+    channel_id: Id<ChannelMarker>,
+    last_acked_message_id: Option<Id<MessageMarker>>,
+    mention_count: u32,
+) -> ReadStateInfo {
+    ReadStateInfo {
+        last_acked_message_id,
+        mention_count,
+        ..ReadStateInfo::test(channel_id)
+    }
+}
+
+fn latest_history_loaded(channel_id: Id<ChannelMarker>, messages: Vec<MessageInfo>) -> AppEvent {
+    message_history_loaded_event(MessageHistoryLoadedFixture {
+        channel_id,
+        messages,
+        ..MessageHistoryLoadedFixture::new()
+    })
 }
 
 fn notification_settings(
@@ -90,25 +226,43 @@ fn notification_settings(
     level: NotificationLevel,
 ) -> GuildNotificationSettingsInfo {
     GuildNotificationSettingsInfo {
-        guild_id: Some(guild_id),
         message_notifications: Some(level),
-        muted: false,
-        mute_end_time: None,
-        suppress_everyone: false,
-        suppress_roles: false,
-        channel_overrides: Vec::new(),
+        ..GuildNotificationSettingsInfo::test(Some(guild_id))
     }
 }
 
 fn private_notification_settings(level: NotificationLevel) -> GuildNotificationSettingsInfo {
     GuildNotificationSettingsInfo {
-        guild_id: None,
         message_notifications: Some(level),
-        muted: false,
-        mute_end_time: None,
-        suppress_everyone: false,
-        suppress_roles: false,
-        channel_overrides: Vec::new(),
+        ..GuildNotificationSettingsInfo::test(None)
+    }
+}
+
+fn user_guild_settings_init(settings: Vec<GuildNotificationSettingsInfo>) -> AppEvent {
+    AppEvent::UserGuildSettingsInit {
+        settings: settings
+            .into_iter()
+            .map(|notification_settings| UserGuildSettingsInfo {
+                notification_settings,
+                extra_fields: BTreeMap::new(),
+            })
+            .collect(),
+    }
+}
+
+fn message_update_event(
+    channel_id: Id<ChannelMarker>,
+    message_id: Id<MessageMarker>,
+    fields: MessageUpdateEventFields,
+) -> AppEvent {
+    AppEvent::MessageUpdateDispatch {
+        update: MessageUpdateDispatchInfo {
+            guild_id: None,
+            channel_id,
+            message_id,
+            fields,
+            extra_fields: BTreeMap::new(),
+        },
     }
 }
 
@@ -120,58 +274,24 @@ fn message_create(
     content: &str,
     mentions: Vec<MentionInfo>,
 ) -> AppEvent {
-    AppEvent::MessageCreate {
+    message_create_event(MessageCreateFixture {
         guild_id,
         channel_id,
         message_id,
         author_id,
-        author: "neo".to_owned(),
-        author_avatar_url: None,
-        author_role_ids: Vec::new(),
-        message_kind: MessageKind::regular(),
-        reference: None,
-        reply: None,
-        poll: None,
         content: Some(content.to_owned()),
-        sticker_names: Vec::new(),
         mentions,
-        attachments: Vec::new(),
-        embeds: Vec::new(),
-        forwarded_snapshots: Vec::new(),
-    }
+        ..MessageCreateFixture::test_fixture_default()
+    })
 }
-
-mod channels;
-mod guilds;
-mod members;
-mod messages;
-mod notifications;
-mod permissions;
-mod profiles;
-mod reads;
 
 fn message_info(channel_id: Id<ChannelMarker>, message_id: u64, content: &str) -> MessageInfo {
     MessageInfo {
         guild_id: None,
-        channel_id,
-        message_id: Id::new(message_id),
         author_id: Id::new(99),
         author: "neo".to_owned(),
-        author_avatar_url: None,
-        author_role_ids: Vec::new(),
-        message_kind: MessageKind::regular(),
-        reference: None,
-        reply: None,
-        poll: None,
-        pinned: false,
-        reactions: Vec::new(),
         content: Some(content.to_owned()),
-        sticker_names: Vec::new(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        embeds: Vec::new(),
-        forwarded_snapshots: Vec::new(),
-        ..MessageInfo::default()
+        ..MessageInfo::test(channel_id, Id::new(message_id))
     }
 }
 
@@ -183,7 +303,9 @@ fn message_state(content: &str) -> MessageState {
         author_id: Id::new(99),
         author: "neo".to_owned(),
         author_avatar_url: None,
+        author_is_bot: false,
         message_kind: MessageKind::regular(),
+        interaction: None,
         reference: None,
         reply: None,
         poll: None,
@@ -209,48 +331,36 @@ fn attachment_info(id: u64, filename: &str, content_type: &str) -> crate::discor
         width: Some(100),
         height: Some(100),
         description: None,
+        flags: 0,
     }
 }
 
 fn mention_info(user_id: u64, display_name: &str) -> MentionInfo {
-    MentionInfo {
-        user_id: Id::new(user_id),
-        guild_nick: None,
-        display_name: display_name.to_owned(),
-    }
+    MentionInfo::test(Id::new(user_id), display_name.to_owned())
 }
 
 fn poll_info() -> PollInfo {
     PollInfo {
-        question: "오늘 뭐 먹지?".to_owned(),
         answers: vec![
             PollAnswerInfo {
-                answer_id: 1,
-                text: "김치찌개".to_owned(),
                 vote_count: Some(2),
                 me_voted: true,
+                ..PollAnswerInfo::test(1, "김치찌개")
             },
             PollAnswerInfo {
-                answer_id: 2,
-                text: "라멘".to_owned(),
                 vote_count: Some(1),
-                me_voted: false,
+                ..PollAnswerInfo::test(2, "라멘")
             },
         ],
-        allow_multiselect: false,
         results_finalized: Some(false),
         total_votes: Some(3),
+        ..PollInfo::test("오늘 뭐 먹지?")
     }
 }
 
 fn snapshot_info(content: &str) -> MessageSnapshotInfo {
     MessageSnapshotInfo {
         content: Some(content.to_owned()),
-        sticker_names: Vec::new(),
-        mentions: Vec::new(),
-        attachments: Vec::new(),
-        embeds: Vec::new(),
-        source_channel_id: None,
-        timestamp: None,
+        ..MessageSnapshotInfo::test()
     }
 }
