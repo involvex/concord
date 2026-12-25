@@ -23,8 +23,9 @@ use crate::{
     discord::{
         ApplicationCommandInfo, ApplicationCommandInteraction, ApplicationCommandInteractionOption,
         BASE_ATTACHMENT_LIMIT_BYTES, BASE_MESSAGE_CHARACTER_LIMIT, GuildFolder, MemberModeration,
-        MessageAttachmentUpload, MessageSearchAuthorType, MessageSearchHas, MessageSearchQuery,
-        MessageSendLimits, NITRO_MESSAGE_CHARACTER_LIMIT, ReactionEmoji, ReplyReference,
+        MentionInfo, MessageAttachmentUpload, MessageSearchAuthorType, MessageSearchHas,
+        MessageSearchQuery, MessageSendLimits, MessageState, NITRO_MESSAGE_CHARACTER_LIMIT,
+        ReactionEmoji, ReplyInfo, ReplyReference,
         application_commands::{
             ApplicationCommandAutocompleteInteraction, ApplicationCommandAutocompleteOption,
         },
@@ -49,6 +50,7 @@ use super::{
         application_command_option_body, parse_application_command_index,
     },
     apply_authenticated_method_headers,
+    connection::token_validation_result,
     forum::{
         create_forum_post_request_body, parse_create_forum_post_response,
         parse_forum_post_data_response, parse_public_archived_threads_response,
@@ -538,6 +540,34 @@ async fn discord_json_error_decodes_message_and_code() {
 }
 
 #[tokio::test]
+async fn forbidden_token_check_reports_status_and_discord_code() {
+    let body = r#"{"message": "internal network error", "code": 40333}"#;
+    let response = format!(
+        "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (base_url, server) = status_server(vec![&response]);
+    let rest = test_rest();
+    let response = rest
+        .execute_authenticated(
+            rest.raw_http.get(format!("{base_url}/users/@me")),
+            "token validation",
+        )
+        .await
+        .expect("test server should respond");
+
+    let error = token_validation_result(response)
+        .await
+        .expect_err("403 should not validate the token");
+
+    assert_eq!(
+        error.to_string(),
+        "Discord refused the token check (HTTP 403, Discord code 40333)"
+    );
+    server.join().expect("test server should finish");
+}
+
+#[tokio::test]
 async fn message_send_coordinator_serializes_only_matching_channels() {
     let coordinator = Arc::new(MessageSendCoordinator::default());
     let first_guard = coordinator.acquire(Id::new(10)).await;
@@ -973,7 +1003,10 @@ fn guild_folder_settings_proto_includes_name_and_color() {
 #[test]
 fn edit_message_request_body_sets_only_requested_fields() {
     let (content_body, content_action) = edit_message_request_body(
-        MessageEditRequest::Content("hello"),
+        MessageEditRequest::Content {
+            content: "hello",
+            mention_replied_author: None,
+        },
         BASE_MESSAGE_CHARACTER_LIMIT,
     )
     .expect("content edit body should build");
@@ -987,6 +1020,43 @@ fn edit_message_request_body_sets_only_requested_fields() {
     assert_eq!(content_action, "edit message");
     assert_eq!(flags_body, serde_json::json!({ "flags": 4_100 }));
     assert_eq!(flags_action, "update message flags");
+}
+
+#[test]
+fn edit_message_request_body_keeps_the_reply_ping_state() {
+    let author_id = Id::new(20);
+    for (mentions, pinged) in [
+        (vec![MentionInfo::test(author_id, "neo")], true),
+        (Vec::new(), false),
+    ] {
+        let message = MessageState {
+            reply: Some(ReplyInfo {
+                author_id: Some(author_id),
+                ..ReplyInfo::test("neo")
+            }),
+            mentions,
+            ..MessageState::default()
+        };
+        let (body, _) = edit_message_request_body(
+            MessageEditRequest::Content {
+                content: "edited",
+                mention_replied_author: message.replied_author_is_mentioned(),
+            },
+            BASE_MESSAGE_CHARACTER_LIMIT,
+        )
+        .expect("reply edit body should build");
+
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "content": "edited",
+                "allowed_mentions": {
+                    "parse": ["users", "roles", "everyone"],
+                    "replied_user": pinged,
+                },
+            })
+        );
+    }
 }
 
 #[test]

@@ -114,7 +114,11 @@ The same feature flags can be passed to `cargo install concord --locked`.
 - **QR Code** : scan the code from the Discord mobile app.
 - **CONCORD_TOKEN env var** : set `CONCORD_TOKEN=your-token` before launching Concord. It overrides every `credentials.store` mode (`auto`, `keychain`, `plain`).
 
-Email and QR code logins may trigger a CAPTCHA challenge on Discord's side. We cannot solve that, so I strongly recommend using token authentication.
+If you use a token, copy it from a Chrome login and do not log out there.
+Concord identifies itself as Chrome, so Discord may revoke a token from another
+browser. Logging out also revokes the token.
+
+Email and QR code logins may trigger a CAPTCHA challenge, which Concord cannot solve.
 
 By default, tokens are saved in the system keychain when available. In the
 default `auto` mode, Concord falls back to its state directory when keychain
@@ -276,6 +280,12 @@ These shortcuts act on the selected message when the Messages pane is focused.
 Press `Space`, `a` to open actions for the focused pane. The menu shows the
 available shortcuts and dims actions that do not apply to the current
 selection.
+
+Highlight a server and press `Space`, `a`, `o` to **Notify only on mentions**.
+Concord limits desktop alerts and message sounds to mentions allowed by Discord.
+Unread badges, DMs, voice sounds and other Discord clients are unchanged.
+Concord saves the server ID in `mentions_only_guilds` under `[notifications]`
+across restarts. Repeat the shortcut to **Use Discord notification settings**.
 
 #### Composer
 
@@ -453,6 +463,9 @@ store = "auto"
 # Show desktop notifications for Discord messages that pass notification rules.
 desktop_notifications = true
 
+# Server IDs saved by the Notify only on mentions action.
+# mentions_only_guilds = ["123456789012345678"]
+
 # Optional notification icon to include in notifications. May not work on all platforms.
 # When unset, no icon is used. It must either be a name of an icon (typically in /usr/share/icons)
 # or a path to an icon.
@@ -620,6 +633,7 @@ MarkAllRead = "a"
 [keymap.guild_actions]
 MarkAsRead = "m"
 ToggleMute = "u"
+ToggleMentionsOnly = "o"
 LeaveServer = "l"
 FolderSettings = "r"
 
@@ -1156,7 +1170,7 @@ and then drop again as work completes and caches are pruned.
 
 ### Can my account be blocked?
 
-There are some path that did trigger a temporary block:
+There are some path that did trigger a temporary(usually several hours) block:
 
 - If your account is new or has a low reputation, some actions may trigger a block.
 - Trying to **create a new DM channel and send a message to an unknown user**(meaning there was no pre-existing DM created through the Discord client) can immediately block your account temporarily.
@@ -1166,6 +1180,8 @@ There are some path that did trigger a temporary block:
 Other features have not caused blocks in my testing.
 
 That said, Concord is not an official Discord client. Using unofficial clients, automated user accounts, or self-bots can violate Discord's TOS, so there is always some risk. Use it at your own discretion.
+
+For existing suspensions or spam violations, you can [request a review from Discord](https://support.discord.com/hc/en-us/articles/18210965981847-Discord-Warning-System) in the violation notice.
 
 ## Security
 
